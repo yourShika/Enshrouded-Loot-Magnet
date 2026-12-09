@@ -1,0 +1,70 @@
+Enshrouded Loot Magnet v1.0.0 - installation
+=============================================
+
+Auto-loot for Enshrouded (Windows, Steam client) as a Shroudtopia mod:
+mods\loot_mod\loot_mod.dll.
+Project page, full documentation and source: https://github.com/yourShika/Enshrouded-Loot-Magnet
+
+REQUIREMENTS
+------------
+- Windows 10/11 x64, Enshrouded (tested on Steam build 27234833).
+- The Shroudtopia mod loader (winmm.dll + shroudtopia.dll in the Enshrouded folder),
+  tested with Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
+- Enshrouded Minimap Plus v1.0.0 (mods\minimap_mod). It draws the F9 menu and tells this
+  mod which player is yours. Without it this mod loads but collects nothing.
+  https://github.com/yourShika/Enshrouded-Minimap-Plus
+- Microsoft Visual C++ 2015-2022 Redistributable (x64). Most PCs with Steam games have it.
+- AutolootCoop must NOT be installed (both patch the same game code; see step 2).
+
+INSTALL
+-------
+1. Quit Enshrouded.
+2. If you used AutolootCoop: move its files out of the Enshrouded folder (powrprof.dll
+   only if it is AutolootCoop's plugin loader, plugins\AutolootCoop.dll, AutolootCoop.ini,
+   AutolootCoop*.txt, AutolootCoop.log, PluginLoader.log). Keep them in a backup folder.
+   While AutolootCoop is loaded, this mod stays off ("AutolootCoop entfernen" in the menu).
+3. Copy the "mods" folder from this zip into the Enshrouded folder (the folder with
+   enshrouded.exe and shroudtopia.dll). Enshrouded-Loot-Magnet-INSTALL.txt (this file) and
+   Enshrouded-Loot-Magnet-LICENSE.txt are only documentation and need not be copied.
+   Result:
+
+     <Enshrouded folder>\
+       enshrouded.exe
+       winmm.dll, shroudtopia.dll, shroudtopia.json     (Shroudtopia loader)
+       mods\
+         minimap_mod\ ...                                (Enshrouded Minimap Plus)
+         loot_mod\
+           loot_mod.dll
+           mod.json
+           LICENSE-THIRD-PARTY.md
+
+4. Start the game. The loader adds "loot_mod": { "active": true } to shroudtopia.json,
+   and the mod writes mods\loot_mod\loot_settings.json with the defaults.
+5. In a world, press F9: the menu "Automatisch sammeln" opens next to the minimap.
+
+USE
+---
+F9 opens/closes the menu. Up/Down select, Space or Enter switch, 1-4 switch a row directly,
+Esc closes. Rows (defaults): 1 ground items and wild plants (off), 2 your own mined drops
+(on), 3 enemy corpses (on), 4 world chests (off). Changes apply at once and are saved.
+
+SETTINGS
+--------
+mods\loot_mod\loot_settings.json (re-read once a second): ground_radius_m 8 (2-15),
+drops_radius_m 8 (2-15), corpse_radius_m 6 (2-12), chest_radius_m 4 (2-8),
+corpse_delay_s 1 (0-5), hide_hold_e_prompt true, debug_logging false.
+
+UNINSTALL
+---------
+Quit the game and delete mods\loot_mod. All patches live in memory only; no game file is
+changed.
+
+Log: <Enshrouded folder>\shroudtopia.log (lines starting with [Loot]). To log the game build,
+the mod reads <steamapps>\appmanifest_1203620.acf (read only).
+
+LICENSE
+-------
+MIT, see Enshrouded-Loot-Magnet-LICENSE.txt. Third-party notices and the notice on the
+Enshrouded game data (template GUIDs, names, code addresses) are in
+mods\loot_mod\LICENSE-THIRD-PARTY.md.
+Not affiliated with Keen Games. Use at your own risk; back up your world and character.
