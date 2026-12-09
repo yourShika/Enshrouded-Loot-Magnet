@@ -1,0 +1,57 @@
+# GUIDs whose template names match a forbidden-name rule of docs/loot-menu.md 2.6 but are
+# known false positives. One GUID per line: <guid16 raw> <reason> | <template name>.
+# tools/gen_loot_tables.py prints every exception it applies; tests/loot_core_test.cpp checks
+# that exactly these entries carry kFlagNameException.
+259b5b6abc75124d9022ef31aea8da0c enemy corpse container base template (Base_LootContainer_Enemy_*), not player-placed | Base_LootContainer_Enemy_VSFX
+4334b85b36391a4781a307e9cf554a33 enemy corpse container base template (Base_LootContainer_Enemy_*), not player-placed | Base_LootContainer_Enemy_VFX_Model
+ec3b7d4dd46d7343aa9bfd0eb5085e83 enemy corpse container base template (Base_LootContainer_Enemy_*), not player-placed | Base_LootContainer_Enemy_VFX
+0a5b36080522d7458f02fecabd5d32db wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_Transformer
+11c53f78b10f6246949ef8a1d00ce5a6 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Flying
+2b2ba0a5c0734b4fa905654c205e1fc9 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_WaterOnly_Fish
+2c88c86bfe9d3e42919beaffe219ec14 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_T2_Bunny_AG2
+326eb40d7d5fc54c8bf994846f9e7347 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_AG2
+374a336df34d1b469a14d7b8093d1c94 enemy skeleton cyclops (crypt keeper); "CraftingStation" is a lore hint in the name, not a station | Enemy_Skeleton_Heavy_Cyclops_Dungeon02_healthbar_lore_cryptKeeper_hint02_boneCraftingStation
+4f18bd4c36321d488862f9dd264766d3 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable
+5d10eea2d8d9864abffb21a2cccd2756 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_AG2
+6a6749b9b7c13142842d43ba3af5ce69 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_WaterOnly
+6af1c2690c478349a44e6fe9761aa4e0 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_AG1
+7a1137f692adfe47b8037f84da5f085a wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Flying
+93d788be5d95fd4b99aaeff77ece9787 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_OnlyPetInteraction_Immortal
+9591610fc974034b87190552c0e7bc71 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_ResourceOrPetInteraction_Mortal
+9cb35b0928141e41ac36a784563b4256 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_OnlyPetInteraction
+9e2da1adb5ee284bae881e34ac57c22b wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_NonTameable_AG1
+9e5f589d0864e744b20680cf724b5704 wildlife creature base template, accepted only dead (DisableColliderModeChanges query), not player-placed | Base_Animal_Wildlife_Tameable_OnlyPetInteraction_Mortal
+1acbf6bd2b004746bb6b0062989ce339 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Nettle_c_Harvest
+1d57dd1f42ca4a42a2d42f93dea937bd wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Taro_a_Harvest
+21adab4ed660e049adf7963b48c81a94 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Taro_b_Harvest
+254ec432b10cdc41b6792ca93e6c3967 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_greenhillzone_Bush_01_d_harvest
+2558f9df8f756e46a0377de213331869 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Desert_DevilsClaw_c_Harvest
+29984d7d64273b4eafcab54e1bbbe29c wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Greenhillzone_Stjohnswort_01_c_harvest
+30421815c4f25b46b1064c3fca8e0d78 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Rooibos_01_c_Harvest
+307dd1c4676a974d9cab94a751d53fb3 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Beets_c_Harvest
+4385079e1c31614a81d44eb174727047 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Rice_harvest_base
+48bd61e160dc7e4aac2835e524d8e568 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Sage_01_a_Harvest
+5404172408a2244e8439d0b6a7bc0710 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Coldheights_Yellow_Gentian_c_01_Harvest
+6bca430c9c42a642a33b440b33563c23 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Pepper_01_c_Harvest
+6e5ad8f494d4b54a9db82df115cfc8ee wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetlands_CoffeeTree_d_fruits_harvest
+97cfd017377aa7429dfbce8911629b1e wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Coldheights_Wolfsbane_c_01_Harvest
+9dfeeb9a261d3e459d640e33d596c02a wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Sage_01_c_Harvest
+a0bde9bf632e2c449d624c8b4cf25d72 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Greenhillzone_Corn_01_c_Harvest
+af4149e560011441be4a09c07f29888c wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Hazelnut_d_nuts_harvest
+b24e2aafbc902d4d8127e19a9a853c6d wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Ginger_01_c_Harvest
+b274dd5ac00659438d35d070621e7842 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Desert_Saffron_01_c_Harvest
+b6a997eb0e1b7c42ba47da0aed0980ab wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Strawberries_c_harvest
+bd2b3738e2928b41977de151df828a7c wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Pepper_01_a_Harvest
+c7c79e06d765f64c9c6d9fb40e202b0b wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Pepper_01_b_Harvest
+cb7529deba025c4d89ed3bf334e59548 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Chamomille_c_Harvest
+dc26e543ffd3454da7bb9a5f08b137ea wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Taro_c_Harvest
+dda2cd12b779154485295c31759f75b9 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Sage_01_b_Harvest
+e102e22e271f7b49ab52d9c50ec9496a wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Steppes_Sugarcane_01_c_Harvest
+e113999db1084849962af7298829b1aa wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Ginger_01_d_Harvest
+f126409fc79abd4b994acb58b1917a69 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Greenhillzone_Tomato_01_c_Harvest
+f6af47fd3e3eb14bbc3250c624228133 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_DeepWoods_Flax_c_Harvest
+fd2be487164e0141876c8153cab94995 wild scene-scatter plant (Scatter_Loot_*), world-placed; crops are the *_Plant_Growth_* templates | Scatter_Loot_Wetland_Taro_d_Harvest
+27e27cc303b33c4c8f238358174ea67f world loot chest; "player" only in "noMultiplayerScaling" | LootChest_Random_silver_noMultiplayerScaling
+330b7d65a563f2489e109c4bf915c828 world loot chest in the starting area (RandomLoot), not player storage | LootChest_player_start
+819ce8727f034d41b30b9cce6de9bf77 world cupboard prop; "lock" only in "Blocks" | LootContainer_Prop_Cupboard01_Blocks
+2e1376726adee3439dd9ad22cce5a138 world cupboard prop; "lock" only in "Blocks" | LootContainer_Prop_Cupboard02_Blocks

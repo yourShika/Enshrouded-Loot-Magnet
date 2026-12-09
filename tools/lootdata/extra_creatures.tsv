@@ -1,0 +1,12 @@
+# Creatures that Steam build 27054636 added (game data 1313305). Own research, not from AutolootCoop.
+# Each one is an ordinary enemy. It matches the name rule of the 850 listed creatures and has the same loot
+# components. Its death sequence turns it into loot, and a listed creature already uses that sequence.
+# tools/rebuild_lootdata.py checks all of this. The other new creatures stay out (its REVIEWED_OUT).
+# guid16 (raw, as at *(entity+0x28))	template
+cd704634dcc4014ca649f72ad30fd3f9	Enemy_Scavenger_ColdHeights_Melee_Bully
+98fec0be43bbfe429a019098a2cb2d7c	Enemy_Scavenger_ColdHeights_Melee_Bully_Night_Patrol_Guard
+005d56abb86dee468f94fc7713492722	Enemy_Scavenger_Coldheights_Melee_Weakling_Shielded
+c1bf24b5655c314e8402fb99f22880e7	Enemy_Scavenger_Coldheights_Melee_Weakling_Shielded_Night_Patrol_Guard
+628fe0bf2e79b04aba08f761fb6cb7b4	Enemy_Scavenger_Melee_Bully_Night_Patrol_Guard
+ac9651ff77de0c498ccd46d8eda22031	Enemy_Scavenger_Melee_Weakling_NIght_Patrol_Guard
+0b2c8e6f42efdb4491160c32eef85d61	Enemy_Scavenger_Melee_Weakling_Shielded_Night_Patrol_Guard

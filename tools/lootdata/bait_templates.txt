@@ -1,0 +1,16 @@
+# Bait a player throws to tame an animal: every template with the RuntimePickupItem and the FoodBait component
+# (template data of build 27054636). They look like mined drops (RuntimePickupItem, Velocity, no Inventory, no
+# AreaLootOverride), and the magnet's system has no FoodBait accessor, so rows 1 and 2 leave them alone by
+# GUID (docs/loot-menu.md 2.1). One per line: <guid16 raw> | <template name>.
+69383e157d885f40ac95e74eb9a60f80 | FoodBait_T1_Bunny
+8758a20ebbff0c4c9a6e32ff33f5f588 | FoodBait_T1_Goat
+049936499c97354d9e55d51f115f71d9 | FoodBait_T2_Cat
+def6c518cd7f5644b6e5b5b935fd5cdc | FoodBait_T2_Catdeer
+be90eb21f20f7d47a804dee22e9a2623 | FoodBait_T2_Dog
+11e1b8a7436efe49a455c7ebf27992ef | FoodBait_T3_CritterBug
+086a6bd6a9103c4f87bb6f410f186276 | FoodBait_T3_Turkey
+afe8bd44705a3448b228c0b614e901d4 | FoodBait_T4_Sanddigger
+7cc84aa2eda63a4ab227e5081b107c32 | FoodBait_T5_Yak
+4ee3f8be322361409f3a573382e97f5e | FoodBait_T6_Capybara
+9538477981c0a545b9382c118fd9a025 | FoodBait_T6_Fish_common
+6f1e34a818d4b344a19d77c8602cbfdd | LootPickup_Gravity_Base_FoodBait

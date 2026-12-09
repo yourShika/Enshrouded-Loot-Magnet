@@ -1,0 +1,1264 @@
+#include "loot/loot_magnet.h"
+#include "loot/loot_interact.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace LootRuntime
+{
+    GameFns g_fns;
+    LootPlan::RecordOffsets g_offsets;
+    LootPlan::ListLayout g_list;
+    PassChecks g_passChecks;
+    std::uint32_t g_playerPosOffset = 0;
+    FrameLayout g_frame;
+    LootPatch::StubData* g_data = nullptr;
+    MagnetFn g_trampoline = nullptr;
+
+    std::atomic<std::uint32_t> g_effective{ 0 };
+    std::atomic<std::uint32_t> g_looseInstalled{ 0 };
+    std::atomic<std::uint32_t> g_passEnabled{ 0 };
+    std::atomic<std::uint32_t> g_plantsAllowed{ 0 };
+    std::atomic<std::uint32_t> g_uiOpen{ 0 };
+    std::atomic<std::uint64_t> g_localIdentity{ 0 };
+    std::atomic<float> g_groundRadius{ 8.0f };
+    std::atomic<float> g_dropsRadius{ 8.0f };
+    std::atomic<float> g_corpseRadius{ 6.0f };
+    std::atomic<float> g_chestRadius{ 4.0f };
+    std::atomic<std::uint32_t> g_corpseDelayMs{ 1000 };
+    std::atomic<std::uint32_t> g_debug{ 0 };
+
+    std::atomic<std::uint32_t> g_serverCalls{ 0 }, g_clientCalls{ 0 };
+    std::atomic<std::uint32_t> g_lastServerTick{ 0 }, g_lastClientTick{ 0 };
+    std::atomic<std::uint32_t> g_unknownRoles{ 0 };
+    std::atomic<std::uint32_t> g_worldLockBusy{ 0 };
+    std::atomic<std::uint32_t> g_worldGeneration{ 0 };
+    std::atomic<std::uint32_t> g_worldConflictTick{ 0 };
+    std::atomic<std::uint32_t> g_entryFaults{ 0 };
+    std::atomic<std::uint32_t> g_looseFaults{ 0 };
+    std::atomic<std::uint32_t> g_passFaults{ 0 };
+    std::atomic<std::uint32_t> g_passLatchedOff{ 0 };
+    std::atomic<std::uint32_t> g_lockQueryOff{ 0 };
+    std::atomic<std::uint32_t> g_rightsOff{ 0 };
+    std::atomic<std::uint32_t> g_rightsSeen{ 0 };
+    std::atomic<std::uint32_t> g_missingAccessors{ 0 };
+    std::atomic<std::uint32_t> g_itemReadOff{ 0 };
+    volatile LONG g_passOwner = 0;
+
+    Counters g_counters;
+    RowTotals g_rowTotals[4];
+    std::atomic<std::uint32_t> g_resultsOff{ 0 };
+    std::atomic<std::uint32_t> g_looseTotals[kLooseTotals];
+    LooseRing g_looseRing;
+    TimingSlot g_timing[kTimingSlots];
+    PlayerRing g_ring;
+    LooseCache g_looseCache;
+
+    namespace
+    {
+        // Wrapper-thread state (owner flag held).
+        std::uint32_t g_lastExtTick = 0;
+        std::uint32_t g_lastPassTick = 0;
+        std::uint32_t g_candidates = 0;
+        std::uint32_t g_tablesWorld = 0; // world generation the loose cache and pass tables belong to
+        bool g_timingOn = false;
+
+        // World state of the server calls, behind a try-lock held for a few stores. The game runs
+        // the system single-threaded, so it is free in practice; a call that cannot take it runs
+        // vanilla and leaves no evidence.
+        volatile LONG g_worldLock = 0;
+        WorldTracker g_tracker;
+        // Snapshot for the extended call (host drop attribution).
+        std::int64_t g_extLocalPos[3] = {};
+        std::int64_t g_extOthers[PlayerRing::kSlots][3] = {};
+        int g_extOtherCount = 0;
+        Rights g_extRights;    // what MayExtendCall read in this call
+        LooseTry g_try;        // the item in the scratch slot
+
+        // Nothing of the last try stays, and it isn't counted.
+        void DropTry(LootPatch::StubData* data)
+        {
+            g_try.id = 0;
+            if (data == nullptr)
+                return;
+            data->scratchRange = 0.0f;
+            data->scratchId = 0;
+            data->stage = 0;
+        }
+    }
+
+    std::uint64_t QpcNow()
+    {
+        LARGE_INTEGER counter{};
+        QueryPerformanceCounter(&counter);
+        return static_cast<std::uint64_t>(counter.QuadPart);
+    }
+
+    void AddTiming(int slot, std::uint64_t ticks)
+    {
+        if (slot < 0 || slot >= kTimingSlots)
+            return;
+        TimingSlot& s = g_timing[slot];
+        s.calls.fetch_add(1, std::memory_order_relaxed);
+        s.total.fetch_add(ticks, std::memory_order_relaxed);
+        std::uint64_t previous = s.max.load(std::memory_order_relaxed);
+        while (ticks > previous && !s.max.compare_exchange_weak(previous, ticks, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    std::uint64_t KnownAccessor(const void* record, std::uint32_t offset, AccessorBit bit)
+    {
+        std::uint64_t accessor = 0;
+        if (offset != 0)
+            std::memcpy(&accessor, static_cast<const std::uint8_t*>(record) + offset, sizeof(accessor));
+        if (accessor == 0)
+            g_missingAccessors.fetch_or(bit, std::memory_order_relaxed);
+        return accessor;
+    }
+
+    Rights ReadRights(const void* record, std::uint32_t playerId)
+    {
+        Rights rights;
+        if (g_fns.rights != nullptr && record != nullptr && playerId != 0 && g_offsets.basicPlayerInfos != 0 &&
+            g_rightsOff.load(std::memory_order_relaxed) == 0)
+        {
+            __try
+            {
+                alignas(16) std::uint8_t out[64] = {};
+                const void* infos = *reinterpret_cast<const void* const*>(static_cast<const std::uint8_t*>(record) + g_offsets.basicPlayerInfos);
+                const std::uint8_t* value = infos != nullptr ? g_fns.rights(out, playerId, infos) : nullptr;
+                if (value != nullptr)
+                {
+                    rights.value = *value;
+                    rights.known = true;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                g_rightsOff.store(1, std::memory_order_relaxed);
+            }
+        }
+        g_rightsSeen.store(rights.known ? kRightsKnown | rights.value : kRightsUnknown, std::memory_order_relaxed);
+        return rights;
+    }
+
+    LooseClass Classify(bool hasAreaLootOverride, std::uint8_t exclude, bool hasVelocity, float speed, bool hasAreaLoot)
+    {
+        if (hasAreaLootOverride)
+            return exclude != 0 ? kClassVanillaOnly : kClassDrop;
+        if (hasVelocity && speed > 0.1f && !hasAreaLoot)
+            return kClassDrop;
+        return kClassGround;
+    }
+
+    float LooseRadius(LooseClass cls, std::uint32_t effective, float groundRadius, float dropsRadius)
+    {
+        const bool ground = (effective & kRowGroundBit) != 0;
+        const bool drops = (effective & kRowDropsBit) != 0;
+        switch (cls)
+        {
+        case kClassDrop:
+        {
+            float r = 0.0f;
+            if (drops)
+                r = dropsRadius;
+            if (ground && groundRadius > r)
+                r = groundRadius;
+            return r;
+        }
+        case kClassGround:
+            return ground ? groundRadius : 0.0f;
+        default:
+            return 0.0f;
+        }
+    }
+
+    int LooseRow(LooseClass cls, std::uint32_t effective)
+    {
+        return cls == kClassDrop && (effective & kRowDropsBit) != 0 ? 1 : 0;
+    }
+
+    float BoxSizeFor(std::uint32_t effective, float groundRadius, float dropsRadius)
+    {
+        float r = 0.0f;
+        if ((effective & kRowDropsBit) != 0)
+            r = dropsRadius;
+        if ((effective & kRowGroundBit) != 0 && groundRadius > r)
+            r = groundRadius;
+        const float box = r + 1.0f;
+        return box > 7.0f ? box : 7.0f;
+    }
+
+    // ---- LooseCache ----
+
+    void LooseCache::Clear()
+    {
+        std::memset(m_entries, 0, sizeof(m_entries));
+        evictions = 0;
+    }
+
+    LooseCache::Entry* LooseCache::Find(std::uint32_t id, std::uint32_t now)
+    {
+        if (id == 0)
+            return nullptr;
+        const std::uint32_t start = Hash(id);
+        for (std::uint32_t i = 0; i < kProbes; ++i)
+        {
+            Entry& e = m_entries[(start + i) & (kSize - 1)];
+            if (e.id == id && !Expired(e, now))
+                return &e;
+        }
+        return nullptr;
+    }
+
+    LooseCache::Entry* LooseCache::Touch(std::uint32_t id, std::uint32_t now, bool& inserted)
+    {
+        inserted = false;
+        if (id == 0)
+            return nullptr;
+        const std::uint32_t start = Hash(id);
+        Entry* freeSlot = nullptr;
+        Entry* oldest = nullptr;
+        for (std::uint32_t i = 0; i < kProbes; ++i)
+        {
+            Entry& e = m_entries[(start + i) & (kSize - 1)];
+            if (e.id == id)
+            {
+                if (Expired(e, now))
+                {
+                    std::memset(&e, 0, sizeof(e));
+                    freeSlot = &e;
+                    break;
+                }
+                e.lastSeenMs = now;
+                return &e;
+            }
+            if (freeSlot == nullptr && (e.id == 0 || Expired(e, now)))
+                freeSlot = &e;
+            if (e.id != 0 && (oldest == nullptr || now - e.lastSeenMs > now - oldest->lastSeenMs))
+                oldest = &e;
+        }
+        Entry* slot = freeSlot;
+        if (slot == nullptr)
+        {
+            slot = oldest;
+            ++evictions;
+        }
+        std::memset(slot, 0, sizeof(*slot));
+        slot->id = id;
+        slot->firstSeenMs = now;
+        slot->lastSeenMs = now;
+        inserted = true;
+        return slot;
+    }
+
+    bool LooseCache::AllowTake(Entry& entry, std::uint32_t now)
+    {
+        if (entry.taken != 0 && now - entry.lastTakeMs < kRepeatMs)
+            return false;
+        if (entry.taken < 0xFF)
+            ++entry.taken;
+        entry.lastTakeMs = now;
+        return true;
+    }
+
+    namespace
+    {
+        bool RecentSightBlock(const LooseCache::Entry& entry, std::uint32_t now)
+        {
+            return entry.sightBlocked != 0 && now - entry.lastSightMs <= kSightRecentMs;
+        }
+
+        // The back-off without the quick retries.
+        bool MayExtendSlow(const LooseCache::Entry& entry, std::uint32_t now)
+        {
+            return entry.missed < kMissedExtensions || now - entry.lastExtendMs >= kMissedRetryMs;
+        }
+    }
+
+    void LooseCache::Approach(Entry& entry, float distance, std::uint32_t now)
+    {
+        if (distance > kBandResetM)
+        {
+            entry.band = 0;
+            entry.quick = 0;
+            return;
+        }
+        const std::uint8_t band = distance <= kBandM[1] ? 2 : distance <= kBandM[0] ? 1 : 0; // NaN: 0
+        if (band <= entry.band)
+            return;
+        entry.band = band;
+        // The tries that are left from the first kMissedExtensions count, too.
+        const std::uint8_t used = entry.missed < kMissedExtensions ? entry.missed : static_cast<std::uint8_t>(kMissedExtensions);
+        entry.quick = RecentSightBlock(entry, now) ? used : 0;
+    }
+
+    bool LooseCache::MayExtend(const Entry& entry, std::uint32_t now)
+    {
+        // The last condition: not twice in one call. Two extended calls are kExtIntervalMs apart, but
+        // this time is taken later in the call and may jitter.
+        return MayExtendSlow(entry, now) ||
+            (entry.quick != 0 && RecentSightBlock(entry, now) && now - entry.lastExtendMs >= kExtIntervalMs / 2);
+    }
+
+    bool LooseCache::NoteExtended(Entry& entry, std::uint32_t now)
+    {
+        const bool quick = !MayExtendSlow(entry, now) && entry.quick != 0;
+        if (quick)
+            --entry.quick;
+        if (entry.missed < 0xFF)
+            ++entry.missed;
+        entry.extended = 1;
+        entry.lastExtendMs = now;
+        return quick;
+    }
+
+    LooseCache::Noted LooseCache::NoteOutcome(Entry& entry, const LooseTry& t)
+    {
+        const std::uint8_t bit = static_cast<std::uint8_t>(1u << t.outcome);
+        Noted noted{ (entry.outcomes & bit) == 0, false };
+        const bool again = !noted.newItem && entry.outcome == t.outcome;
+        const bool worth = t.outcome == kHookNReached ? entry.taken >= 2 : again && t.distance <= kBandM[0];
+        noted.log = worth && (entry.logged & bit) == 0;
+        if (noted.log)
+            entry.logged |= bit;
+        entry.outcomes |= bit;
+        entry.outcome = t.outcome;
+        entry.sightBlocked = ConfirmedSightBlock(t) ? 1 : 0;
+        if (entry.sightBlocked != 0)
+            entry.lastSightMs = t.tick;
+        else
+            entry.quick = 0;
+        return noted;
+    }
+
+    // ---- how far each extended item came ----
+
+    // After hook A, the game stops an extended item in this order: sight (not with AreaLoot),
+    // pickup data, EditWorld, EditBase (in a base). Its distance can't stop it at hook B any more,
+    // and hook B skips the gate, so only canTake is left then.
+    LooseOutcome OutcomeOf(const LooseTry& t, bool rightsTest)
+    {
+        const bool haveItem = t.source == kItemLive || t.source == kItemTemplate;
+        if (t.stage == 2)
+            return kHookNReached;
+        if (t.stage == 1)
+            return !haveItem ? kCanTakeUnknown : t.item.itemId == 0 ? kNoItemId : t.item.amount == 0 ? kCanTakeUnknown : kInventoryRefused;
+        if (t.stage != 0)
+            return kStoppedUnknown;
+        if (t.source == kItemMissing)
+            return kNoPickupData;
+        if (!rightsTest || !haveItem || !t.rights.known || (t.rights.value & LootPlan::kRightEditWorld) == 0)
+            return kStoppedUnknown;
+        if ((t.rights.value & LootPlan::kRightEditBase) == 0)
+            return kSightOrBaseRights;
+        return t.areaLoot ? kStoppedUnknown : kSightBlocked;
+    }
+
+    void LooseRing::Push(const LooseTry& line)
+    {
+        const std::uint32_t head = m_head.load(std::memory_order_relaxed);
+        if (head - m_tail.load(std::memory_order_acquire) >= kSize)
+        {
+            m_lost.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        m_lines[head % kSize] = line;
+        m_head.store(head + 1, std::memory_order_release);
+    }
+
+    bool LooseRing::Pop(LooseTry& line)
+    {
+        const std::uint32_t tail = m_tail.load(std::memory_order_relaxed);
+        if (tail == m_head.load(std::memory_order_acquire))
+            return false;
+        line = m_lines[tail % kSize];
+        m_tail.store(tail + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool LooseLimit::Allow(const LooseTry& line)
+    {
+        for (std::uint32_t i = 0; i < count; ++i)
+            if (written[i].world == line.world && written[i].id == line.id && written[i].outcome == line.outcome)
+            {
+                ++repeated;
+                return false;
+            }
+        if (count >= kMax)
+        {
+            ++skipped;
+            return false;
+        }
+        written[count++] = Written{ line.world, line.id, line.outcome };
+        return true;
+    }
+
+    const char* FormatLooseTotals(const std::uint32_t (&totals)[kLooseTotals], char* out, std::size_t size)
+    {
+        const std::uint32_t* tries = totals + kTotalTries;
+        const std::uint32_t* items = totals + kTotalItems;
+        std::snprintf(out, size,
+            "loose gates (tries/items) | before_hook_b=%u: no_pickup_data=%u/%u sight_blocked=%u/%u sight_or_base_rights=%u/%u "
+            "unknown=%u/%u | refused by can_take=%u: inventory=%u/%u no_item_id=%u/%u unknown=%u/%u | hook_n_reached=%u/%u takes=%u "
+            "repeats=%u | quick_retries=%u | calls not extended: rights=%u accessor=%u",
+            tries[kNoPickupData] + tries[kSightBlocked] + tries[kSightOrBaseRights] + tries[kStoppedUnknown], tries[kNoPickupData],
+            items[kNoPickupData], tries[kSightBlocked], items[kSightBlocked], tries[kSightOrBaseRights], items[kSightOrBaseRights],
+            tries[kStoppedUnknown], items[kStoppedUnknown], tries[kInventoryRefused] + tries[kNoItemId] + tries[kCanTakeUnknown],
+            tries[kInventoryRefused], items[kInventoryRefused], tries[kNoItemId], items[kNoItemId], tries[kCanTakeUnknown],
+            items[kCanTakeUnknown], tries[kHookNReached], items[kHookNReached], totals[kTotalTakes], totals[kTotalRepeats],
+            totals[kTotalQuickRetries], totals[kTotalNoRights], totals[kTotalNoAccessor]);
+        return out;
+    }
+
+    const char* FormatLooseTry(const LooseTry& line, char* out, std::size_t size)
+    {
+        static const char* const outcomes[kLooseOutcomes] = { "no_pickup_data", "sight_blocked", "sight_or_base_rights",
+            "stopped_before_hook_b_unknown", "inventory_refused", "no_item_id", "can_take_refused_unknown", "hook_n_reached" };
+        static const char* const sources[] = { "unreadable", "missing", "live", "template" };
+        const bool haveItem = line.source == kItemLive || line.source == kItemTemplate;
+        char guid[33] = "unreadable", rights[16] = "unknown", item[16] = "-", amount[16] = "-";
+        for (int i = 0; i < 16 && line.haveGuid; ++i)
+            std::snprintf(guid + 2 * i, sizeof(guid) - 2 * i, "%02x", line.guid[i]);
+        if (line.rights.known)
+            std::snprintf(rights, sizeof(rights), "0x%02X", line.rights.value);
+        if (haveItem)
+        {
+            std::snprintf(item, sizeof(item), "0x%08X", line.item.itemId);
+            std::snprintf(amount, sizeof(amount), "%u", line.item.amount);
+        }
+        std::snprintf(out, size,
+            "loose item %s | id=%u guid=%s world=%u player=%.1f/%.1f/%.1f | class=%s d=%.2f | stage=%u events=%u | rights=%s | data=%s "
+            "item=%s amount=%s area_loot=%s",
+            line.outcome < kLooseOutcomes ? outcomes[line.outcome] : "?", line.id, guid, line.world, line.player[0], line.player[1],
+            line.player[2], line.cls == kClassDrop ? "drop" : line.cls == kClassGround ? "ground" : "?", line.distance, line.stage,
+            line.events, rights, line.source <= kItemTemplate ? sources[line.source] : "?", item, amount,
+            line.source == kItemUnreadable ? "unknown" : line.areaLoot ? "1" : "0");
+        return out;
+    }
+
+    std::uint32_t LooseCache::LiveCount(std::uint32_t now) const
+    {
+        std::uint32_t count = 0;
+        for (const Entry& e : m_entries)
+            if (e.id != 0 && !Expired(e, now))
+                ++count;
+        return count;
+    }
+
+    // ---- players ----
+
+    PlayerRing::PlayerRing()
+    {
+        Clear();
+    }
+
+    void PlayerRing::Clear()
+    {
+        StartWorld();
+        freshEvictTick.store(0, std::memory_order_relaxed);
+        evictions.store(0, std::memory_order_relaxed);
+    }
+
+    void PlayerRing::StartWorld()
+    {
+        for (int i = 0; i < kSlots; ++i)
+        {
+            tick[i].store(0, std::memory_order_release); // first: a reader skips the slot at once
+            id[i].store(0, std::memory_order_relaxed);
+            for (int k = 0; k < 3; ++k)
+                pos[i][k].store(0, std::memory_order_relaxed);
+        }
+    }
+
+    bool PlayerRing::Overflowed(std::uint32_t now) const
+    {
+        const std::uint32_t t = freshEvictTick.load(std::memory_order_acquire);
+        return t != 0 && TickAge(now, t) < kMultiWindowMs;
+    }
+
+    void PlayerRing::Record(std::uint32_t playerId, std::uint32_t now, const std::int64_t* position)
+    {
+        if (playerId == 0)
+            return;
+        int slot = -1;
+        for (int i = 0; i < kSlots && slot < 0; ++i)
+            if (id[i].load(std::memory_order_relaxed) == playerId)
+                slot = i;
+        if (slot < 0)
+        {
+            // Claim an empty or the stalest slot (lock-free; a lost race only drops one sample).
+            int stalest = 0;
+            for (int i = 0; i < kSlots; ++i)
+            {
+                if (id[i].load(std::memory_order_relaxed) == 0)
+                {
+                    stalest = i;
+                    break;
+                }
+                if (now - tick[i].load(std::memory_order_relaxed) > now - tick[stalest].load(std::memory_order_relaxed))
+                    stalest = i;
+            }
+            std::uint32_t expected = id[stalest].load(std::memory_order_relaxed);
+            const std::uint32_t evictedTick = tick[stalest].load(std::memory_order_relaxed);
+            if (!id[stalest].compare_exchange_strong(expected, playerId, std::memory_order_relaxed))
+                return;
+            if (expected != 0)
+            {
+                // A known player loses its slot. If it was seen recently it may still own an open
+                // corpse or chest offer or be mining next to us: stop telling players apart.
+                evictions.fetch_add(1, std::memory_order_relaxed);
+                if (evictedTick != 0 && now - evictedTick < kRingFreshEvictMs)
+                    freshEvictTick.store(now == 0 ? 1 : now, std::memory_order_release);
+            }
+            slot = stalest;
+        }
+        if (position != nullptr)
+            for (int k = 0; k < 3; ++k)
+                pos[slot][k].store(position[k], std::memory_order_relaxed);
+        tick[slot].store(now == 0 ? 1 : now, std::memory_order_release);
+    }
+
+    double FixedDistance(const std::int64_t* a, const std::int64_t* b)
+    {
+        double sum = 0.0;
+        for (int k = 0; k < 3; ++k)
+        {
+            const double d = static_cast<double>(a[k] - b[k]) * (1.0 / 4294967296.0);
+            sum += d * d;
+        }
+        return std::sqrt(sum);
+    }
+
+    bool WorldTracker::Update(std::uint64_t callSim, std::uint32_t callTick, std::uint32_t now)
+    {
+        const bool first = generation == 0;
+        const bool changed = !first && IsNewServerWorld(sim, tick, callSim, callTick);
+        sim = callSim;
+        tick = callTick;
+        if (!first && !changed)
+            return false;
+        if (++generation == 0)
+            ++generation;
+        if (changed)
+        {
+            for (int i = kWorldFlapChanges - 1; i > 0; --i)
+                changes[i] = changes[i - 1];
+            changes[0] = now;
+            if (changeCount < kWorldFlapChanges)
+                ++changeCount;
+            if (changeCount == kWorldFlapChanges && now - changes[kWorldFlapChanges - 1] < kWorldFlapWindowMs)
+                conflictTick = now == 0 ? 1 : now;
+        }
+        return true;
+    }
+
+    LocalResult IdentifyLocalPlayer(const PlayerRing& ring, std::uint32_t now, const LocalEvidence& evidence, LocalHistory& history)
+    {
+        LocalResult result;
+        if (history.world != evidence.world)
+        {
+            // Another server world: who we were says nothing about who we are. What was learned
+            // about the minimap data itself stays.
+            history.ClearIdentity();
+            history.world = evidence.world;
+        }
+        std::uint32_t ids[PlayerRing::kSlots] = {};
+        std::int64_t positions[PlayerRing::kSlots][3] = {};
+        int seen = 0;
+        for (int i = 0; i < PlayerRing::kSlots; ++i)
+        {
+            const std::uint32_t id = ring.id[i].load(std::memory_order_relaxed);
+            const std::uint32_t tick = ring.tick[i].load(std::memory_order_acquire);
+            if (id == 0 || tick == 0 || TickAge(now, tick) >= 2000)
+                continue;
+            bool duplicate = false;
+            for (int k = 0; k < seen; ++k)
+                duplicate = duplicate || ids[k] == id;
+            if (duplicate)
+                continue;
+            ids[seen] = id;
+            for (int k = 0; k < 3; ++k)
+                positions[seen][k] = ring.pos[i][k].load(std::memory_order_relaxed);
+            ++seen;
+        }
+        result.playersSeen = seen;
+        if (seen == 0)
+            return result;
+        if (seen >= 2)
+            history.multiTick = now == 0 ? 1 : now;
+
+        // A sample without an id is not known to be ours: it proves nothing.
+        const std::uint32_t ownId = evidence.fresh ? evidence.id : 0;
+        const bool havePos = ownId != 0 && evidence.pos != nullptr;
+        double distance[PlayerRing::kSlots] = {};
+        int previous = -1, own = -1;
+        for (int i = 0; i < seen; ++i)
+        {
+            distance[i] = havePos ? FixedDistance(positions[i], evidence.pos) : -1.0;
+            if (havePos && distance[i] <= kLocalMatchM)
+                history.posProven = true;
+            if (history.localId != 0 && ids[i] == history.localId)
+                previous = i;
+            if (ownId != 0 && ids[i] == ownId)
+                own = i;
+        }
+        if (own >= 0 && havePos && distance[own] <= kLocalMatchM)
+            history.idProven = true;
+        const bool recentMulti = history.multiTick != 0 && now - history.multiTick < kMultiWindowMs;
+        const bool solo = seen == 1 && !recentMulti;
+        result.mode = solo ? kLocalSolo : kLocalHost;
+        result.matchDistance = solo ? distance[0] : -1.0;
+
+        if (ring.Overflowed(now))
+        {
+            // More distinct players than slots within seconds: guests can no longer be told apart
+            // (offer owners, drop attribution). Nobody gets extensions or the pass (R2-4).
+            result.mode = kLocalHost;
+            result.ringOverflow = true;
+            result.notIdentified = true;
+            return result;
+        }
+        if (evidence.worldConflict)
+        {
+            result.worldConflict = true;
+            result.notIdentified = true;
+            return result;
+        }
+
+        if (own >= 0)
+        {
+            result.matchDistance = distance[own];
+            const bool tooFar = havePos && history.posProven && distance[own] > kLocalFarM;
+            if (!tooFar && (solo || history.idProven))
+            {
+                result.localId = ids[own];
+                result.proof = kProofId;
+                history.localId = ids[own];
+                history.identifiedTick = now == 0 ? 1 : now;
+                return result;
+            }
+        }
+
+        // No proof now. An earlier proof in this world may stand while there is no fresh sample,
+        // never against one.
+        if (ownId == 0 && previous >= 0 && history.identifiedTick != 0)
+        {
+            const std::uint32_t age = now - history.identifiedTick;
+            const bool hold = solo && (evidence.worldTracked || age < kUntrackedHoldMs);
+            if (hold || age < kLocalGraceMs)
+            {
+                result.localId = ids[previous];
+                result.grace = !hold;
+                result.proof = kProofHeld;
+                return result;
+            }
+        }
+        result.refusedSwitch = history.localId != 0 && previous < 0;
+        result.notIdentified = true;
+        return result;
+    }
+
+    bool DropNearestToLocal(const std::int64_t* item, const std::int64_t* local, const std::int64_t (*others)[3], int otherCount)
+    {
+        const double own = FixedDistance(item, local);
+        for (int i = 0; i < otherCount; ++i)
+            if (FixedDistance(item, others[i]) <= own)
+                return false; // a tie goes to the other player
+        return true;
+    }
+
+    void ResetHookState()
+    {
+        DropTry(g_data);
+        g_looseCache.Clear();
+        g_ring.Clear();
+        g_lastExtTick = 0;
+        g_lastPassTick = 0;
+        g_extOtherCount = 0;
+        g_tablesWorld = 0;
+        g_tracker = WorldTracker{};
+        g_worldGeneration.store(0);
+        g_worldConflictTick.store(0);
+        g_localIdentity.store(0);
+        LootInteract::ResetPassState();
+    }
+}
+
+using namespace LootRuntime;
+
+namespace
+{
+    bool ReadPlayer(void* record, void* world, std::uint32_t& playerId, std::int64_t* position)
+    {
+        playerId = 0;
+        __try
+        {
+            alignas(16) std::uint8_t out[64] = {};
+            std::uint32_t* id = g_fns.playerId(world, out);
+            if (id != nullptr)
+                playerId = *id;
+            const auto* posPtr = *reinterpret_cast<std::int64_t* const*>(static_cast<std::uint8_t*>(record) + g_playerPosOffset);
+            if (posPtr == nullptr)
+                return false;
+            position[0] = posPtr[0];
+            position[1] = posPtr[1];
+            position[2] = posPtr[2];
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_entryFaults.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+
+    struct FrameInfo
+    {
+        std::uint8_t role = 0xFF;
+        std::uint32_t tick = 0;
+        std::uint64_t sim = 0;
+    };
+
+    // Role, tick and simulation of the world this call runs in, read during the call only.
+    bool ReadFrame(void* ctx, FrameInfo& info)
+    {
+        __try
+        {
+            const auto* frame = *static_cast<const std::uint8_t* const*>(ctx);
+            info.role = frame[g_frame.role];
+            if (info.role == kRoleServer && g_frame.worldTracking)
+            {
+                std::memcpy(&info.tick, frame + g_frame.tick, sizeof(info.tick));
+                std::memcpy(&info.sim, frame + g_frame.sim, sizeof(info.sim));
+            }
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_entryFaults.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+
+    bool TryWorldLock()
+    {
+        for (int i = 0; i < 64; ++i)
+        {
+            if (InterlockedCompareExchange(&g_worldLock, 1, 0) == 0)
+                return true;
+            YieldProcessor();
+        }
+        return false;
+    }
+
+    // Evidence of one server-world call: world generation first, then the ring entry, then the
+    // call counter. A new world takes every old right away before its first player is recorded.
+    // Returns the generation, 0 if nothing could be recorded.
+    std::uint32_t RecordServerCall(const FrameInfo& info, std::uint32_t playerId, const std::int64_t* position, std::uint32_t now)
+    {
+        if (!TryWorldLock())
+        {
+            g_worldLockBusy.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        // Without frame offsets every call has sim 0 and tick 0: one world for the process.
+        if (g_tracker.Update(info.sim, info.tick, now))
+        {
+            // Ring empty before the generation changes, filled only after it: the worker never sees
+            // players of one world under the generation of another (it re-reads the generation
+            // after the ring).
+            g_localIdentity.store(0, std::memory_order_relaxed);
+            g_worldConflictTick.store(g_tracker.conflictTick, std::memory_order_relaxed);
+            g_rightsSeen.store(0, std::memory_order_relaxed);
+            g_ring.StartWorld();
+            g_worldGeneration.store(g_tracker.generation, std::memory_order_seq_cst);
+        }
+        const std::uint32_t generation = g_tracker.generation;
+        if (playerId != 0)
+            g_ring.Record(playerId, now, position);
+        g_lastServerTick.store(now == 0 ? 1 : now, std::memory_order_relaxed);
+        g_serverCalls.fetch_add(1, std::memory_order_release);
+        InterlockedExchange(&g_worldLock, 0);
+        return generation;
+    }
+
+    // Owner flag held: the loose cache and the pass tables hold entity ids of one world.
+    void ResetWorldTables(std::uint32_t generation)
+    {
+        DropTry(g_data);
+        g_looseCache.Clear();
+        LootInteract::ResetPassState();
+        g_lastExtTick = 0;
+        g_lastPassTick = 0;
+        g_extOtherCount = 0;
+        g_tablesWorld = generation;
+    }
+
+    // CurrentTransform of a loose item (the magnet reads the same component at 0x2F4DC5).
+    bool ItemPosition(void* record, void* entity, std::int64_t* position)
+    {
+        __try
+        {
+            auto* rec = static_cast<std::uint8_t*>(record);
+            alignas(16) std::uint8_t out[64] = {};
+            void** result = g_fns.getComponent(out, entity, *reinterpret_cast<std::uint64_t*>(rec + g_offsets.currentTransform));
+            const std::int64_t* p = result != nullptr ? static_cast<const std::int64_t*>(*result) : nullptr;
+            if (p == nullptr)
+                return false;
+            position[0] = p[0];
+            position[1] = p[1];
+            position[2] = p[2];
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_looseFaults.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+
+    // Inside the caller's guarded block. getComponent tests the entity's own component bits.
+    bool HasData(std::uint8_t* record, void* entity, std::uint32_t offset)
+    {
+        alignas(16) std::uint8_t out[64] = {};
+        void** result = g_fns.getComponent(out, entity, *reinterpret_cast<std::uint64_t*>(record + offset));
+        return result != nullptr && *result != nullptr;
+    }
+
+    // What the classifier and ItemPosition read. With a type that this world doesn't know, a
+    // put-down item or a fish would look like a plain drop.
+    bool HasLooseAccessors(const void* record)
+    {
+        const struct { std::uint32_t offset; AccessorBit bit; } needed[] = { { g_offsets.inventory, kAccInventory },
+            { g_offsets.actor, kAccActor }, { g_offsets.areaLootOverride, kAccAreaLootOverride }, { g_offsets.velocity, kAccVelocity },
+            { g_offsets.areaLoot, kAccAreaLoot }, { g_offsets.currentTransform, kAccTransform } };
+        bool all = true;
+        for (const auto& n : needed)
+            all = KnownAccessor(record, n.offset, n.bit) != 0 && all;
+        return all;
+    }
+
+    // May this call be extended at all? The magnet checks the rights of every item itself: without
+    // EditWorld it refuses each one, so extending would only cost ray tests. Unknown rights don't
+    // matter here. Keeps the rights for the tries of this call.
+    bool MayExtendCall(const void* record, std::uint32_t playerId)
+    {
+        __try
+        {
+            if (!HasLooseAccessors(record))
+            {
+                g_looseTotals[kTotalNoAccessor].fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_looseFaults.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        g_extRights = ReadRights(record, playerId);
+        if (!g_extRights.known || (g_extRights.value & LootPlan::kRightEditWorld) != 0)
+            return true;
+        g_looseTotals[kTotalNoRights].fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    // What the magnet will pick the item up as, as its resolver (0x3BB9B0) does it: all 8 bytes from
+    // the live component or, if the live item id is 0, all from the template. Only for the log and
+    // the quick retries. A fault turns off only this.
+    void ReadItem(const void* record, void* entity, LooseTry& t)
+    {
+        if (g_itemReadOff.load(std::memory_order_relaxed) != 0)
+            return;
+        __try
+        {
+            const auto* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<const std::uint8_t*>(entity) + kEntityGuidOffset);
+            if (guid != nullptr)
+            {
+                std::memcpy(t.guid, guid, sizeof(t.guid));
+                t.haveGuid = true;
+            }
+            const std::uint64_t fixed = KnownAccessor(record, g_offsets.pickupItemStatic, kAccPickupStatic);
+            const std::uint64_t live = KnownAccessor(record, g_offsets.pickupItemDynamic, kAccPickupDynamic);
+            const std::uint64_t areaLoot = KnownAccessor(record, g_offsets.areaLoot, kAccAreaLoot);
+            if (fixed == 0 || live == 0 || areaLoot == 0)
+                return;
+            alignas(16) std::uint8_t out[64] = {};
+            void** result = g_fns.getComponent(out, entity, live);
+            if (result == nullptr)
+                return;
+            ItemSource source = kItemMissing;
+            PickupItemData item = {};
+            if (*result != nullptr)
+            {
+                source = kItemLive;
+                std::memcpy(&item, *result, sizeof(item));
+                if (item.itemId == 0)
+                {
+                    const void* data = g_fns.staticComponent(entity, fixed);
+                    if (data == nullptr)
+                        return;
+                    source = kItemTemplate;
+                    std::memcpy(&item, data, sizeof(item));
+                }
+            }
+            t.areaLoot = g_fns.hasComponent(entity, areaLoot);
+            t.item = item;
+            t.source = source;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            t.haveGuid = false;
+            t.source = kItemUnreadable;
+            g_itemReadOff.store(1, std::memory_order_relaxed);
+        }
+    }
+
+    // Extended call, its thread only: the item in the scratch slot gets its one result. Then the
+    // slot is empty.
+    void FinishTry(LootPatch::StubData* data)
+    {
+        if (g_try.id != 0)
+        {
+            g_try.stage = data->stage;
+            g_try.outcome = OutcomeOf(g_try, g_passChecks.rightsTest);
+            g_looseTotals[kTotalTries + g_try.outcome].fetch_add(1, std::memory_order_relaxed);
+            LooseCache::Entry* entry = g_looseCache.At(g_try.slot, g_try.id);
+            if (entry != nullptr)
+            {
+                g_try.events = entry->taken;
+                const LooseCache::Noted noted = LooseCache::NoteOutcome(*entry, g_try);
+                if (noted.newItem)
+                    g_looseTotals[kTotalItems + g_try.outcome].fetch_add(1, std::memory_order_relaxed);
+                if (noted.log)
+                    g_looseRing.Push(g_try);
+            }
+        }
+        DropTry(data);
+    }
+
+    // After the extended call. Clears everything the hooks use for it.
+    void EndExtendedCall(LootPatch::StubData* data, bool completed)
+    {
+        if (completed)
+            FinishTry(data);
+        else
+            DropTry(data);
+        data->extActive = 0;
+        data->extThread = 0;
+        data->boxSize = 7.0f;
+    }
+
+    // If the magnet itself faults and something further up handles it, nothing of this call may
+    // stay. g_passOwner stays taken then, so the mod leaves everything to the game until a restart.
+    void RunExtendedCall(MagnetFn trampoline, void* record, std::uintptr_t holdE, LootPatch::StubData* data)
+    {
+        __try
+        {
+            trampoline(record, holdE);
+        }
+        __finally
+        {
+            if (AbnormalTermination())
+                EndExtendedCall(data, false);
+        }
+    }
+
+    // Classification reads on first sight (hook A, inside the magnet).
+    LooseClass ClassifyEntity(void* record, void* entity)
+    {
+        __try
+        {
+            if (!HasLooseAccessors(record))
+                return kClassVanillaOnly; // as in MayExtendCall
+            auto* rec = static_cast<std::uint8_t*>(record);
+            // Put down by a player or alive: never extended, the game alone decides, whatever the
+            // rows say (docs/loot-menu.md 2.1). Hook B takes extended items even with the game's
+            // auto-collect option off. No GUID = no template, so no bait.
+            const auto* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(entity) + kEntityGuidOffset);
+            if (LootInteract::IsThrownBait(guid) || HasData(rec, entity, g_offsets.inventory) ||
+                HasData(rec, entity, g_offsets.actor))
+                return kClassVanillaOnly;
+            alignas(16) std::uint8_t out[64] = {};
+            void** alo = g_fns.getComponent(out, entity, *reinterpret_cast<std::uint64_t*>(rec + g_offsets.areaLootOverride));
+            const std::uint8_t* aloData = alo != nullptr ? static_cast<const std::uint8_t*>(*alo) : nullptr;
+            if (aloData != nullptr)
+                return Classify(true, aloData[0], false, 0.0f, false);
+            std::memset(out, 0, sizeof(out));
+            void** vel = g_fns.getComponent(out, entity, *reinterpret_cast<std::uint64_t*>(rec + g_offsets.velocity));
+            const float* v = vel != nullptr ? static_cast<const float*>(*vel) : nullptr;
+            float speed = 0.0f;
+            if (v != nullptr)
+                speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            const bool pulled = v != nullptr && g_fns.hasComponent(entity, *reinterpret_cast<std::uint64_t*>(rec + g_offsets.areaLoot));
+            return Classify(false, 0, v != nullptr, speed, pulled);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            g_looseFaults.fetch_add(1, std::memory_order_relaxed);
+            return kClassVanillaOnly;
+        }
+    }
+}
+
+extern "C" float LootExtRangeA(void* record, void* entity, std::uint32_t id, float distance)
+{
+    LootPatch::StubData* data = g_data;
+    if (data == nullptr || GetCurrentThreadId() != data->extThread)
+        return 0.0f;
+    const bool timing = g_timingOn;
+    const std::uint64_t start = timing ? QpcNow() : 0;
+    const std::uint32_t now = GetTickCount();
+    FinishTry(data); // of the item before this one, whatever happens to this one
+    bool inserted = false;
+    LooseCache::Entry* entry = g_looseCache.Touch(id, now, inserted);
+    float range = 0.0f;
+    if (entry != nullptr)
+    {
+        if (inserted || entry->cls == kClassUnknown)
+        {
+            entry->cls = static_cast<std::uint8_t>(ClassifyEntity(record, entity));
+            if (entry->cls == kClassDrop)
+                g_counters.clsDrop.fetch_add(1, std::memory_order_relaxed);
+            else if (entry->cls == kClassGround)
+                g_counters.clsGround.fetch_add(1, std::memory_order_relaxed);
+            else
+                g_counters.clsVanillaOnly.fetch_add(1, std::memory_order_relaxed);
+        }
+        LooseCache::Approach(*entry, distance, now);
+        range = LooseRadius(static_cast<LooseClass>(entry->cls), g_effective.load(std::memory_order_relaxed),
+            g_groundRadius.load(std::memory_order_relaxed), g_dropsRadius.load(std::memory_order_relaxed));
+        // The box reaches farther than the radius. An item outside the radius was not tried: it
+        // takes no candidate slot, is not `found` and gets no back-off, so it is extended on the
+        // first extended call after it comes into reach. NaN counts as outside.
+        if (!(distance <= range))
+            range = 0.0f;
+        // Then the cap: past 24 candidates nothing more is read for this call, so the per-item
+        // cost (ItemPosition + attribution while hosting) stays bounded.
+        if (range > 0.0f && g_candidates >= kCandidateCap)
+        {
+            range = 0.0f;
+            g_counters.capped.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (range > 0.0f && !LooseCache::MayExtend(*entry, now))
+            range = 0.0f;
+        if (range > 0.0f && entry->cls == kClassDrop && g_extOtherCount > 0)
+        {
+            // Hosting: a fresh drop nearer to another player is most likely theirs (they mined
+            // it). Leave it to them; an unreadable position leaves it to vanilla.
+            std::int64_t item[3];
+            if (!ItemPosition(record, entity, item) || !DropNearestToLocal(item, g_extLocalPos, g_extOthers, g_extOtherCount))
+            {
+                range = 0.0f;
+                g_counters.dropsYielded.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (range > 0.0f)
+        {
+            ++g_candidates;
+            if (entry->extended == 0)
+                g_rowTotals[LooseRow(static_cast<LooseClass>(entry->cls), g_effective.load(std::memory_order_relaxed))]
+                    .found.fetch_add(1, std::memory_order_relaxed);
+            if (LooseCache::NoteExtended(*entry, now))
+                g_looseTotals[kTotalQuickRetries].fetch_add(1, std::memory_order_relaxed);
+            g_try = LooseTry{};
+            g_try.world = g_tablesWorld;
+            g_try.tick = now;
+            g_try.slot = g_looseCache.SlotOf(*entry);
+            g_try.distance = distance;
+            for (int k = 0; k < 3; ++k)
+                g_try.player[k] = static_cast<float>(static_cast<double>(g_extLocalPos[k]) * (1.0 / 4294967296.0));
+            g_try.rights = g_extRights;
+            g_try.cls = entry->cls;
+            ReadItem(record, entity, g_try);
+            g_try.id = id;
+            data->stage = 0;
+            data->scratchId = id;
+            data->scratchRange = range;
+        }
+    }
+    if (timing)
+        AddTiming(kTimeHookA, QpcNow() - start);
+    return range;
+}
+
+extern "C" int LootNearDecision(std::uint32_t id)
+{
+    LootPatch::StubData* data = g_data;
+    if (data == nullptr || GetCurrentThreadId() != data->extThread || data->scratchId != id || !(data->scratchRange > 0.0f))
+        return 2; // vanilla
+    data->stage = 2; // also if it was just taken (below)
+    const bool timing = g_timingOn;
+    const std::uint64_t start = timing ? QpcNow() : 0;
+    const std::uint32_t now = GetTickCount();
+    LooseCache::Entry* entry = g_looseCache.Find(id, now);
+    int decision = 2;
+    if (entry != nullptr)
+    {
+        entry->missed = 0; // in sight and it fits: no back-off
+        if (LooseCache::AllowTake(*entry, now))
+        {
+            decision = 1;
+            g_counters.takenExt.fetch_add(1, std::memory_order_relaxed);
+            g_looseTotals[kTotalTakes].fetch_add(1, std::memory_order_relaxed);
+            const int row = LooseRow(static_cast<LooseClass>(entry->cls), g_effective.load(std::memory_order_relaxed));
+            g_rowTotals[row].sent.fetch_add(1, std::memory_order_relaxed);
+            LootInteract::g_results.Add(id, static_cast<std::uint8_t>(row), 0, nullptr, nullptr, now, 0);
+        }
+        else
+        {
+            decision = 0;
+            g_counters.repeatSkipped.fetch_add(1, std::memory_order_relaxed);
+            g_looseTotals[kTotalRepeats].fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (timing)
+        AddTiming(kTimeNear, QpcNow() - start);
+    return decision;
+}
+
+extern "C" void LootMagnetWrapper(void* record, std::uintptr_t holdE)
+{
+    const MagnetFn trampoline = g_trampoline;
+    LootPatch::StubData* data = g_data;
+    if (record == nullptr || data == nullptr)
+    {
+        trampoline(record, holdE);
+        return;
+    }
+    g_timingOn = g_debug.load(std::memory_order_relaxed) != 0;
+    const bool timing = g_timingOn;
+    std::uint64_t ownTicks = 0;
+    std::uint64_t mark = timing ? QpcNow() : 0;
+
+    const std::uint32_t now = GetTickCount();
+    // ctx = the job's {frame*, index} pair on its stack. The helpers take it as "world", but its
+    // address says nothing about which world this is.
+    void* ctx = nullptr;
+    FrameInfo frame;
+    if (!MinimapImage::SafeReadValue(reinterpret_cast<std::uintptr_t>(record), ctx) || ctx == nullptr || !ReadFrame(ctx, frame))
+    {
+        trampoline(record, holdE);
+        return;
+    }
+    if (frame.role == kRolePrediction)
+    {
+        // The client's prediction: evidence only. The vanilla magnet returns at once here too.
+        g_lastClientTick.store(now == 0 ? 1 : now, std::memory_order_relaxed);
+        g_clientCalls.fetch_add(1, std::memory_order_release);
+        trampoline(record, holdE);
+        return;
+    }
+    if (frame.role != kRoleServer)
+    {
+        g_unknownRoles.fetch_add(1, std::memory_order_relaxed);
+        trampoline(record, holdE);
+        return;
+    }
+    // Server world. The evidence is recorded with a menu open, too: otherwise an open menu looks
+    // like a stopped server.
+    std::uint32_t playerId = 0;
+    std::int64_t position[3] = {};
+    const bool havePlayer = ReadPlayer(record, ctx, playerId, position);
+    const std::uint32_t world = RecordServerCall(frame, havePlayer ? playerId : 0, position, now);
+    if (world == 0 || g_uiOpen.load(std::memory_order_relaxed) != 0)
+    {
+        // Not recorded, or the world map or a cursor UI is open: exactly the game's own work
+        // (docs/loot-menu.md 2.0).
+        trampoline(record, holdE);
+        return;
+    }
+
+    const DWORD thread = GetCurrentThreadId();
+    if (InterlockedCompareExchange(&g_passOwner, static_cast<LONG>(thread), 0) != 0)
+    {
+        trampoline(record, holdE); // another thread owns the tables: pure vanilla
+        return;
+    }
+    if (world != g_tablesWorld)
+        ResetWorldTables(world);
+
+    const std::uint32_t effective = g_effective.load(std::memory_order_relaxed);
+    const bool local = havePlayer && playerId != 0 && g_localIdentity.load(std::memory_order_relaxed) == PackIdentity(world, playerId);
+    const bool looseInstalled = g_looseInstalled.load(std::memory_order_relaxed) != 0;
+    if (local)
+    {
+        for (int k = 0; k < 3; ++k)
+            g_counters.lastPos[k].store(position[k], std::memory_order_relaxed);
+        g_counters.lastPosTick.store(now, std::memory_order_relaxed);
+    }
+    bool extendNow = looseInstalled && local && (effective & (kRowGroundBit | kRowDropsBit)) != 0 &&
+        now - g_lastExtTick >= kExtIntervalMs;
+    if (extendNow)
+    {
+        g_lastExtTick = now;
+        extendNow = MayExtendCall(record, playerId);
+    }
+    if (extendNow)
+    {
+        g_candidates = 0;
+        for (int k = 0; k < 3; ++k)
+            g_extLocalPos[k] = position[k];
+        g_extOtherCount = 0;
+        for (int i = 0; i < PlayerRing::kSlots; ++i)
+        {
+            const std::uint32_t id = g_ring.id[i].load(std::memory_order_relaxed);
+            const std::uint32_t tick = g_ring.tick[i].load(std::memory_order_acquire);
+            if (id == 0 || id == playerId || tick == 0 || TickAge(now, tick) >= 2000)
+                continue;
+            for (int k = 0; k < 3; ++k)
+                g_extOthers[g_extOtherCount][k] = g_ring.pos[i][k].load(std::memory_order_relaxed);
+            ++g_extOtherCount;
+        }
+        data->boxSize = BoxSizeFor(effective, g_groundRadius.load(std::memory_order_relaxed), g_dropsRadius.load(std::memory_order_relaxed));
+        DropTry(data);
+        data->extThread = thread;
+        MemoryBarrier();
+        data->extActive = 1;
+    }
+    else if (looseInstalled)
+        data->boxSize = 7.0f;
+
+    if (timing)
+    {
+        const std::uint64_t t = QpcNow();
+        ownTicks += t - mark;
+        mark = t;
+    }
+    if (extendNow)
+        RunExtendedCall(trampoline, record, holdE, data);
+    else
+        trampoline(record, holdE);
+    if (timing)
+    {
+        const std::uint64_t t = QpcNow();
+        if (extendNow)
+            AddTiming(kTimeExtCalls, t - mark);
+        mark = t;
+    }
+
+    if (extendNow)
+        EndExtendedCall(data, true);
+
+    if (local && g_passEnabled.load(std::memory_order_relaxed) != 0 && g_passLatchedOff.load(std::memory_order_relaxed) == 0 &&
+        (effective & (kRowGroundBit | kRowCorpsesBit | kRowChestsBit)) != 0 && now - g_lastPassTick >= LootInteract::kPassIntervalMs)
+    {
+        g_lastPassTick = now;
+        const std::uint64_t passStart = timing ? QpcNow() : 0;
+        LootInteract::InteractPass(record, ctx, playerId, position, now, frame.tick);
+        if (timing)
+        {
+            const std::uint64_t t = QpcNow();
+            AddTiming(kTimePass, t - passStart);
+            mark = t;
+        }
+    }
+    if (local)
+        LootInteract::CheckResults(record, ctx, now, frame.tick); // a few loads while nothing is pending
+    InterlockedExchange(&g_passOwner, 0);
+    if (timing)
+        AddTiming(kTimeWrapper, ownTicks + (QpcNow() - mark));
+}

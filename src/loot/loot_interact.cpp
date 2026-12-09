@@ -1,0 +1,1390 @@
+#include "loot/loot_interact.h"
+#include "loot/loot_magnet.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace LootInteract
+{
+    TrackedTable g_tracked;
+    HandledRecord g_handled;
+    ResultTable g_results;
+    AttemptRing g_attempts;
+    std::atomic<std::uint32_t> g_passClock{ 0 };
+    std::atomic<std::uint32_t> g_handledBodies{ 0 }, g_handledChests{ 0 }, g_recordsFull{ 0 };
+
+    namespace
+    {
+        std::uint32_t g_passSeq = 0;      // passes in this world, 0 = none yet
+        std::uint32_t g_lastPassMs = 0;   // real time and game tick of the last one
+        std::uint32_t g_lastGameTick = 0;
+        std::uint32_t g_chestTurn = 0;    // the first chest in the box whose place is kept in the next pass
+
+        int CompareGuid(const std::uint8_t* a, const std::uint8_t* b) { return std::memcmp(a, b, 16); }
+
+        // A corpse container that is part of the world, not one that an enemy left behind.
+        bool IsPlacedCorpse(std::uint32_t id, std::uint16_t tmpl)
+        {
+            return (id & LootPlan::kSceneIdBit) != 0 && tmpl < LootTables::kTemplateCount &&
+                LootTables::kTemplates[tmpl].kind == LootTables::kKindCorpse;
+        }
+    }
+
+    const LootTables::TemplateEntry* FindTemplate(const std::uint8_t* guid16)
+    {
+        if (guid16 == nullptr)
+            return nullptr;
+        std::size_t low = 0, high = LootTables::kTemplateCount;
+        while (low < high)
+        {
+            const std::size_t middle = low + (high - low) / 2;
+            const int c = CompareGuid(LootTables::kTemplates[middle].guid, guid16);
+            if (c == 0)
+                return &LootTables::kTemplates[middle];
+            if (c < 0)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return nullptr;
+    }
+
+    bool IsThrownBait(const std::uint8_t* guid16)
+    {
+        if (guid16 == nullptr)
+            return false;
+        for (const auto& bait : LootTables::kThrownBaits)
+            if (CompareGuid(bait, guid16) == 0)
+                return true;
+        return false;
+    }
+
+    Kind Admit(const LootTables::TemplateEntry* entry, QuerySource source, std::uint32_t rows, bool plantsAllowed,
+        bool chestsAllowed, bool& cropRefused)
+    {
+        cropRefused = false;
+        if (entry == nullptr)
+            return kKindNone;
+        switch (entry->kind)
+        {
+        case LootTables::kKindCorpse:
+            return (rows & LootRuntime::kRowCorpsesBit) != 0 && (source == kFromInventory || source == kFromDestroyOnLoot)
+                ? kKindCorpse : kKindNone;
+        case LootTables::kKindCreature:
+            // Tameable, farm and pet animals (AnimalSaved) are never touched, dead or alive.
+            if ((entry->flags & LootTables::kFlagPet) != 0)
+                return kKindNone;
+            // Only dead creatures: the game adds DisableColliderModeChanges on death.
+            return (rows & LootRuntime::kRowCorpsesBit) != 0 && source == kFromDeadMarker ? kKindCreature : kKindNone;
+        case LootTables::kKindPlant:
+            if ((entry->flags & LootTables::kFlagCrop) != 0)
+            {
+                cropRefused = true; // player-planted crops are never touched
+                return kKindNone;
+            }
+            return (rows & LootRuntime::kRowGroundBit) != 0 && plantsAllowed &&
+                (source == kFromInventory || source == kFromDestroyOnLoot) ? kKindPlant : kKindNone;
+        case LootTables::kKindChest:
+            return (rows & LootRuntime::kRowChestsBit) != 0 && chestsAllowed && source == kFromInventory ? kKindChest : kKindNone;
+        default:
+            return kKindNone;
+        }
+    }
+
+    bool MayLoot(const LootRuntime::Rights& rights)
+    {
+        return rights.known && (rights.value & kPassRights) == kPassRights;
+    }
+
+    bool ChestLockOk(bool known, bool present, const std::uint8_t* lock, const std::uint8_t* dynamic, const LootRuntime::Rights& rights)
+    {
+        if (!known || !present)
+            return known;
+        if (lock == nullptr || !rights.known || (lock[LootPlan::kLockPermission] & ~rights.value) != 0)
+            return false;
+        std::uint32_t itemId = 0;
+        std::memcpy(&itemId, lock + LootPlan::kLockItem, 4);
+        const bool itemLockOpen = itemId == 0 || (dynamic != nullptr && dynamic[LootPlan::kLockItemUsed] != 0);
+        return itemLockOpen && lock[LootPlan::kLockWater] == 0 && lock[LootPlan::kLockToggle] == 0 && lock[LootPlan::kLockBuff] == 0 &&
+            lock[LootPlan::kLockDaytime] == 0;
+    }
+
+    bool IsFixedLoot(const LootTables::TemplateEntry* entry)
+    {
+        return entry != nullptr && entry->kind == LootTables::kKindChest && (entry->flags & LootTables::kFlagFixedLoot) != 0;
+    }
+
+    bool BodyReady(const Observation& o)
+    {
+        return o.offerPresent && o.active2D != 0 && o.state2E == 0 && !o.foreignOwner && o.inventory && o.pickupKnown &&
+            !o.pickupItem && o.setupDone && o.dead;
+    }
+
+    bool ChestReady(const Observation& o)
+    {
+        return o.offerPresent && o.active2D != 0 && o.state2E == 0 && !o.foreignOwner && o.inventory && o.lockOk;
+    }
+
+    bool ChestRolled(bool fixedLoot, LockState lock)
+    {
+        return fixedLoot || lock == kLockYes;
+    }
+
+    Action Step(Tracked& t, const Observation& o, std::uint32_t now, std::uint32_t playerId, const StepConfig& config)
+    {
+        const auto finish = [&t](EndReason reason) {
+            t.phase = kPhaseDone;
+            t.info.end = reason;
+            return Action{};
+        };
+        const auto accept = [&]() {
+            ++t.accepts;
+            t.sentId = o.currentId;
+            t.lastActionMs = now;
+            t.passes = 0;
+            t.phase = kPhaseAccepted;
+            return Action{ kActAccept, o.currentId };
+        };
+        if (t.phase == kPhaseDone)
+            return Action{};
+        const bool accepted = t.accepts > 0 && o.offerPresent && o.owner == playerId && o.acceptedId == t.sentId;
+
+        if (t.kind == kKindPlant)
+        {
+            if (o.foreignOwner)
+                return finish(kEndOtherPlayer); // another player is harvesting it
+            if (t.phase == kPhaseOffer)
+            {
+                if (!o.offerPresent)
+                    return finish(kEndOfferGone); // plants without an offer are skipped
+                if (o.active2D == 0)
+                    return now - t.firstSeenMs >= kCorpseTotalMs ? finish(kEndTimeout) : Action{};
+                return accept();
+            }
+            if (accepted)
+            {
+                if (now - t.lastActionMs < kPhase2DelayMs)
+                    return Action{};
+                t.loots = 1;
+                finish(kEndLootSent);
+                return Action{ kActLoot, t.sentId };
+            }
+            if (!o.offerPresent || now - t.lastActionMs >= kAcceptTimeoutMs)
+                return finish(kEndNotAccepted);
+            return Action{};
+        }
+
+        const bool body = t.kind == kKindCorpse || t.kind == kKindCreature;
+        if (!body && t.kind != kKindChest)
+            return finish(kEndNone);
+        if (body && now - t.firstSeenMs >= kCorpseTotalMs)
+            return finish(kEndTimeout);
+        // Another player has it open: never accept over them. A chest may still be accepted later.
+        if (o.foreignOwner && (body || t.accepts > 0))
+            return finish(kEndOtherPlayer);
+        // A chest gets no event at all in a pass that could not look for the RandomLootLock.
+        const bool ready = body ? BodyReady(o) : ChestReady(o) && o.lock != kLockUnknown;
+        const bool firstConfirmed = accepted && t.confirmed == 0;
+        if (firstConfirmed)
+        {
+            t.confirmed = 1;
+            t.confirmedMs = now;
+        }
+        t.passes = static_cast<std::uint8_t>(!ready ? 0 : firstConfirmed ? 1 : t.passes < 0xFF ? t.passes + 1 : 0xFF);
+
+        if (t.phase == kPhaseOffer)
+        {
+            if ((body && now - t.firstSeenMs < config.corpseDelayMs) || t.passes < kMinPasses)
+                return Action{};
+            return accept();
+        }
+
+        if (!o.offerPresent)
+            return finish(kEndOfferGone);
+        if (!accepted)
+        {
+            // Not ours any more, or the offer id moved on without our accept: somebody else's
+            // accept (the player's own E too) or a new offer. Leave it to the player.
+            if (t.confirmed != 0 || o.currentId != t.sentId)
+                return finish(kEndOfferChanged);
+            if (!body)
+                return now - t.lastActionMs >= kAcceptTimeoutMs ? finish(kEndNotAccepted) : Action{};
+            if (now - t.lastActionMs < kCorpseAcceptGapMs)
+                return Action{};
+            if (t.accepts >= kCorpseMaxAccepts)
+                return finish(kEndNotAccepted);
+            return t.passes >= kMinPasses ? accept() : Action{};
+        }
+        if (!body && (o.state2E != 0 || !o.lockOk))
+            return finish(kEndDisabled);
+        if (t.passes >= kMinPasses && now - t.lastActionMs >= kPhase2DelayMs && (body || ChestRolled(config.fixedLoot, o.lock)))
+        {
+            t.loots = 1;
+            finish(kEndLootSent);
+            return Action{ kActLoot, t.sentId };
+        }
+        if (!body && now - t.confirmedMs >= kRollWaitMs)
+            return finish(ChestRolled(config.fixedLoot, o.lock) ? kEndTimeout : kEndNotRolled);
+        return Action{};
+    }
+
+    // ---- TrackedTable ----
+
+    void TrackedTable::Clear(DropFn onDrop)
+    {
+        for (Tracked& t : m_slots)
+            if (t.id != 0 && onDrop != nullptr)
+                onDrop(t, kEndWorldChange);
+        std::memset(m_slots, 0, sizeof(m_slots));
+        m_sweep = 0;
+    }
+
+    Tracked* TrackedTable::Touch(std::uint32_t id, Kind kind, std::uint16_t tmpl, std::uint32_t now, DropFn onDrop)
+    {
+        if (id == 0 || kind == kKindNone)
+            return nullptr;
+        const std::uint32_t start = Hash(id);
+        Tracked* slot = nullptr;
+        for (std::uint32_t i = 0; i < kProbes; ++i)
+        {
+            Tracked& t = m_slots[(start + i) & (kSize - 1)];
+            if (t.id == id && t.tmpl == tmpl && !Expired(t, now))
+            {
+                if (t.kind != kind)
+                    return nullptr; // same entity, other kind: never mix state machines
+                t.lastSeenMs = now;
+                return &t;
+            }
+            if (t.id == id)
+            {
+                slot = &t; // expired, or the id now belongs to another template
+                break;
+            }
+            if (slot == nullptr && (t.id == 0 || Expired(t, now)))
+                slot = &t;
+        }
+        if (slot == nullptr)
+            return nullptr; // full: no action for this entity
+        if (slot->id != 0 && onDrop != nullptr)
+            onDrop(*slot, Expired(*slot, now) ? kEndUnseen : kEndGone);
+        std::memset(slot, 0, sizeof(*slot));
+        slot->id = id;
+        slot->kind = kind;
+        slot->tmpl = tmpl;
+        slot->firstSeenMs = now;
+        slot->lastSeenMs = now;
+        return slot;
+    }
+
+    void TrackedTable::Forget(std::uint32_t id, std::uint16_t tmpl, DropFn onDrop, EndReason reason)
+    {
+        const std::uint32_t start = Hash(id);
+        for (std::uint32_t i = 0; i < kProbes && id != 0; ++i)
+        {
+            Tracked& t = m_slots[(start + i) & (kSize - 1)];
+            if (t.id != id || t.tmpl != tmpl)
+                continue;
+            if (onDrop != nullptr)
+                onDrop(t, reason);
+            std::memset(&t, 0, sizeof(t));
+        }
+    }
+
+    void TrackedTable::Sweep(std::uint32_t now, DropFn onDrop)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            Tracked& t = m_slots[m_sweep++ & (kSize - 1)];
+            if (!Expired(t, now))
+                continue;
+            if (onDrop != nullptr)
+                onDrop(t, kEndUnseen);
+            std::memset(&t, 0, sizeof(t));
+        }
+    }
+
+    std::uint32_t TrackedTable::LiveCount(std::uint32_t now) const
+    {
+        std::uint32_t count = 0;
+        for (const Tracked& t : m_slots)
+            if (t.id != 0 && !Expired(t, now))
+                ++count;
+        return count;
+    }
+
+    // ---- HandledRecord ----
+
+    void HandledRecord::Clear()
+    {
+        m_bodyCount = m_chestCount = 0;
+        m_bodySweep = m_chestSweep = 0;
+        m_bodiesFull = m_chestsFull = false;
+    }
+
+    HandledRecord::Body* HandledRecord::FindBody(std::uint32_t id, std::uint16_t tmpl)
+    {
+        const std::uint32_t sameId = IsPlacedCorpse(id, tmpl) ? LootPlan::kSceneIdKey : 0xFFFFFFFFu;
+        for (int i = 0; i < m_bodyCount; ++i)
+        {
+            Body& body = m_bodies[i];
+            if (((body.id ^ id) & sameId) != 0 || body.tmpl != tmpl)
+                continue;
+            if (body.id != id)
+                body.done = 1; // unloaded in the meantime
+            body.id = id;
+            body.loaded = 1;
+            return &body;
+        }
+        return nullptr;
+    }
+
+    void HandledRecord::AddChest(const std::int64_t* pos, std::uint32_t id, std::uint16_t tmpl)
+    {
+        // No room: the record is full, and no new chest gets an event anyway.
+        if (m_chestCount < kChests)
+            m_chests[m_chestCount++] = Chest{ { pos[0], pos[1], pos[2] }, id, tmpl, 1, static_cast<std::uint8_t>(id != 0 ? 1 : 0) };
+    }
+
+    HandledRecord::Chest* HandledRecord::FindChest(std::uint32_t id, std::uint16_t tmpl, const std::int64_t* pos)
+    {
+        const bool scene = (id & LootPlan::kSceneIdBit) != 0;
+        const std::uint32_t sameId = scene ? LootPlan::kSceneIdKey : 0xFFFFFFFFu;
+        const bool anyHeight = !scene && (tmpl >= LootTables::kTemplateCount || !IsFixedLoot(&LootTables::kTemplates[tmpl]));
+        Chest* byId = nullptr;
+        Chest* here = nullptr;
+        bool knownPlace = false;
+        for (int i = 0; i < m_chestCount && (byId == nullptr || !knownPlace); ++i)
+        {
+            Chest& chest = m_chests[i];
+            if (chest.tmpl != tmpl)
+                continue;
+            if (byId == nullptr && ((chest.id ^ id) & sameId) == 0)
+                byId = &chest;
+            std::int64_t away = 0; // on the worst axis
+            for (int k = 0; k < 3 && away <= kChestSamePlace; ++k)
+            {
+                const std::int64_t d = pos[k] > chest.pos[k] ? pos[k] - chest.pos[k] : chest.pos[k] - pos[k];
+                if (d > away && (k != 1 || !anyHeight))
+                    away = d;
+            }
+            knownPlace = knownPlace || away <= kChestNewPlace;
+            if (away <= kChestSamePlace && (here == nullptr || here->id != 0)) // better one without an id
+                here = &chest;
+        }
+        Chest* const found = byId != nullptr ? byId : here;
+        if (found == nullptr)
+            return nullptr;
+        // Loaded again under another id. The old one may not be gone yet, or may come back: then
+        // both are kept, with the same place.
+        if (byId == nullptr && here->id != 0)
+            AddChest(here->pos, id, tmpl);
+        else
+        {
+            found->id = id;
+            found->loaded = 1;
+        }
+        if (!knownPlace)
+            AddChest(pos, 0, tmpl);
+        return found;
+    }
+
+    Claim HandledRecord::ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId)
+    {
+        Body* body = FindBody(id, tmpl);
+        if (body == nullptr)
+        {
+            if (m_bodyCount >= kBodies)
+            {
+                m_bodiesFull = true;
+                return kClaimFull;
+            }
+            body = &m_bodies[m_bodyCount++];
+            *body = Body{ id, 0, tmpl, 0, 0, 1 };
+        }
+        if (body->done != 0 || (!loot && body->accepts >= kCorpseMaxAccepts))
+            return kClaimHandled;
+        if (loot)
+            body->done = 1;
+        else
+        {
+            ++body->accepts;
+            body->sentId = sentId;
+        }
+        return kClaimOk;
+    }
+
+    void HandledRecord::EndBody(std::uint32_t id, std::uint16_t tmpl)
+    {
+        if (Body* body = FindBody(id, tmpl))
+            body->done = 1;
+    }
+
+    Claim HandledRecord::ClaimChest(std::uint32_t id, std::uint16_t tmpl, const std::int64_t* pos, bool loot)
+    {
+        Chest* chest = FindChest(id, tmpl, pos);
+        if (loot)
+        {
+            if (chest == nullptr || chest->looted != 0)
+                return kClaimHandled;
+            chest->looted = 1;
+            return kClaimOk;
+        }
+        if (chest != nullptr)
+            return kClaimHandled;
+        if (m_chestCount >= kChests)
+        {
+            m_chestsFull = true;
+            return kClaimFull;
+        }
+        m_chests[m_chestCount++] = Chest{ { pos[0], pos[1], pos[2] }, id, tmpl, 0, 1 };
+        return kClaimOk;
+    }
+
+    bool HandledRecord::UnfinishedPlaced(const Body& body)
+    {
+        return body.done == 0 && IsPlacedCorpse(body.id, body.tmpl);
+    }
+
+    void HandledRecord::EndPlaced(GoneFn gone, void* context)
+    {
+        for (int i = 0; i < m_bodyCount; ++i)
+        {
+            if (!UnfinishedPlaced(m_bodies[i]))
+                continue;
+            m_bodies[i].done = 1;
+            gone(context, m_bodies[i].id, m_bodies[i].tmpl);
+        }
+    }
+
+    void HandledRecord::Sweep(AliveFn alive, GoneFn gone, void* context)
+    {
+        // False: the entry was removed, and another one has its place now.
+        const auto keepBody = [&](int i) {
+            const Body body = m_bodies[i];
+            if (alive(context, body.id, body.tmpl, nullptr) != kGone)
+                return true;
+            const bool placed = IsPlacedCorpse(body.id, body.tmpl);
+            if (placed)
+            {
+                m_bodies[i].done = 1;
+                m_bodies[i].loaded = 0;
+            }
+            else
+                m_bodies[i] = m_bodies[--m_bodyCount];
+            gone(context, body.id, body.tmpl);
+            return placed;
+        };
+        // Every unfinished placed corpse, in every pass (normally none or a few): after 4 loads it
+        // has the same id again, and then nothing shows that it was unloaded.
+        for (int i = 0; i < m_bodyCount; ++i)
+            if (UnfinishedPlaced(m_bodies[i]))
+                keepBody(i);
+        // Those that are not loaded are skipped, so they don't delay the others.
+        int asked = 0;
+        for (int i = 0; i < kRecordSweepSkip && m_bodyCount > 0 && asked < kRecordSweep; ++i)
+        {
+            if (m_bodySweep >= m_bodyCount)
+                m_bodySweep = 0;
+            asked += m_bodies[m_bodySweep].loaded;
+            if (m_bodies[m_bodySweep].loaded == 0 || keepBody(m_bodySweep))
+                ++m_bodySweep;
+        }
+        // Few chests are loaded: skip the others, so a move or a stale id is seen within seconds.
+        asked = 0;
+        for (int i = 0; i < kRecordSweepSkip && i < m_chestCount && asked < kRecordSweep; ++i)
+        {
+            if (m_chestSweep >= m_chestCount)
+                m_chestSweep = 0;
+            Chest& chest = m_chests[m_chestSweep++];
+            if (chest.loaded == 0)
+                continue;
+            ++asked;
+            const std::uint32_t id = chest.id;
+            const std::int64_t* place = nullptr;
+            const Alive now = alive(context, id, chest.tmpl, &place);
+            if (now == kSame && place != nullptr)
+                FindChest(id, chest.tmpl, place); // it may have moved, also far from the player
+            if (now != kGone)
+                continue;
+            chest.loaded = 0;
+            if ((id & LootPlan::kSceneIdBit) == 0)
+                chest.id = 0; // may be another chest's next time; the places stay
+            gone(context, id, chest.tmpl);
+        }
+    }
+
+    float PassHalfExtent(std::uint32_t rows, bool plantsAllowed, bool chestsAllowed, float groundR, float corpseR, float chestR)
+    {
+        float r = 0.0f;
+        if ((rows & LootRuntime::kRowGroundBit) != 0 && plantsAllowed && groundR > r)
+            r = groundR;
+        if ((rows & LootRuntime::kRowCorpsesBit) != 0 && corpseR > r)
+            r = corpseR;
+        if ((rows & LootRuntime::kRowChestsBit) != 0 && chestsAllowed && chestR > r)
+            r = chestR;
+        return r > 0.0f ? r + 2.0f : 0.0f;
+    }
+
+    int RowOf(Kind kind)
+    {
+        return kind == kKindPlant ? 0 : kind == kKindChest ? 3 : 2;
+    }
+
+    // ---- log lines ----
+
+    void AttemptRing::Push(const AttemptLine& line)
+    {
+        const std::uint32_t head = m_head.load(std::memory_order_relaxed);
+        if (head - m_tail.load(std::memory_order_acquire) >= kSize)
+        {
+            m_lost.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        m_lines[head % kSize] = line;
+        m_head.store(head + 1, std::memory_order_release);
+    }
+
+    bool AttemptRing::Pop(AttemptLine& line)
+    {
+        const std::uint32_t tail = m_tail.load(std::memory_order_relaxed);
+        if (tail == m_head.load(std::memory_order_acquire))
+            return false;
+        line = m_lines[tail % kSize];
+        m_tail.store(tail + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool AttemptLimit::Allow(const AttemptLine& line)
+    {
+        const bool attempt = IsAttempt(line);
+        const int kind = line.kind == kKindChest ? 1 : 0;
+        std::uint32_t& count = attempt ? attempts : noEvent[kind];
+        for (std::uint32_t i = 0; i < count && !attempt; ++i)
+        {
+            const Written& w = written[kind][i];
+            if (w.world == line.info.world && w.id == line.id && w.tmpl == line.tmpl && w.end == line.info.end)
+            {
+                ++repeated;
+                return false;
+            }
+        }
+        if (count >= (attempt ? kAttemptLogMax : kNoEventLogMax))
+        {
+            ++skipped;
+            return false;
+        }
+        if (!attempt)
+            written[kind][count] = Written{ line.info.world, line.id, line.tmpl, line.info.end };
+        ++count;
+        return true;
+    }
+
+    const char* FormatAttempt(const AttemptLine& line, char* out, std::size_t size)
+    {
+        static const char* kEnds[kEndCount] = { "none", "loot_sent", "send_failed", "not_accepted", "offer_changed", "other_player",
+            "not_ready", "no_random_loot_lock", "disabled_or_locked", "offer_gone", "already_handled", "record_full", "unseen_10s",
+            "entity_gone", "world_change" };
+        static const char* kResultNames[kResCount] = { "none", "gone", "all_empty", "some_moved", "unchanged", "still_there", "unknown",
+            "dropped" };
+        static const char* kLocks[] = { "unknown", "no", "yes" };
+        static const char* kSources[] = { "?", "inventory", "destroy_on_loot", "dead_marker" };
+        const AttemptInfo& i = line.info;
+        const auto seen = [&i](AttemptSeen bit) { return (i.seen & bit) != 0 ? 1 : 0; };
+        char slots[2][100];
+        for (int k = 0; k < 2; ++k)
+        {
+            std::snprintf(slots[k], sizeof(slots[k]), "unknown");
+            if ((k == 0 ? line.haveBefore : line.haveAfter) == 0)
+                continue;
+            const std::uint32_t* c = k == 0 ? line.before : line.after;
+            std::snprintf(slots[k], sizeof(slots[k]), "%u,%u,%u,%u,%u,%u,%u,%u", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+        }
+        std::snprintf(out, size,
+            "%s %s id=%u world=%u pos=%.1f/%.1f/%.1f via=%s | end=%s accepts=%u loots=%u | offer sent=%u accepted=%u now=%u 2D=%u 2E=%u "
+            "present=%d | inventory=%d pickup_known=%d pickup_item=%d setup=%d dead=%d unlocked=%d random_loot_lock=%s | bypass=%u "
+            "ticks=%u/%u/%u | result=%s ms=%u slots=%s -> %s",
+            line.kind == kKindChest ? "chest" : line.kind == kKindCreature ? "creature" : "corpse",
+            line.tmpl < LootTables::kTemplateCount ? LootTables::kTemplates[line.tmpl].name : "?", line.id, i.world, i.pos[0], i.pos[1],
+            i.pos[2], kSources[i.source < 4 ? i.source : 0], kEnds[i.end < kEndCount ? i.end : 0], line.accepts, line.loots, line.sentId,
+            i.acceptedId, i.offerId, i.active2D, i.state2E, seen(kSeenOffer), seen(kSeenInventory), seen(kSeenPickupKnown),
+            seen(kSeenPickupItem), seen(kSeenSetupDone), seen(kSeenDead), seen(kSeenLockOk), kLocks[i.lock < 3 ? i.lock : 0],
+            i.bypassByte, i.acceptTick, i.lootTick, line.resultTick, kResultNames[line.result < kResCount ? line.result : 0],
+            line.resultMs, slots[0], slots[1]);
+        return out;
+    }
+
+    namespace
+    {
+        AttemptLine LineFor(const Tracked& t)
+        {
+            AttemptLine line{};
+            line.id = t.id;
+            line.sentId = t.sentId;
+            line.tmpl = t.tmpl;
+            line.kind = t.kind;
+            line.accepts = t.accepts;
+            line.loots = t.loots;
+            line.info = t.info;
+            return line;
+        }
+
+        // The line of an entity that ended without a loot event. Plants have none, and what the
+        // record already knew gives no second one.
+        void LogEnd(const Tracked& t)
+        {
+            if (t.kind != kKindPlant && t.info.end != kEndLootSent && t.info.end != kEndHandled)
+                g_attempts.Push(LineFor(t));
+        }
+
+        void LogDrop(Tracked& t, EndReason reason)
+        {
+            if (t.phase == kPhaseDone)
+                return; // its line was already written
+            t.info.end = reason;
+            LogEnd(t);
+        }
+    }
+
+    void ResetPassState()
+    {
+        g_tracked.Clear(&LogDrop);
+        g_results.Clear();
+        g_handled.Clear();
+        g_passSeq = 0;
+        g_lastPassMs = 0;
+        g_lastGameTick = 0;
+        g_chestTurn = 0;
+        g_passClock.store(0, std::memory_order_relaxed);
+        g_handledBodies.store(0, std::memory_order_relaxed);
+        g_handledChests.store(0, std::memory_order_relaxed);
+    }
+
+    // ---- ResultTable ----
+
+    Result CompareSlots(const Slot* before, const Slot* after)
+    {
+        bool empty = true;
+        for (std::uint32_t i = 0; i < LootPlan::kSlotCount; ++i)
+            empty = empty && after[i].Empty();
+        if (empty)
+            return kResEmpty;
+        return std::memcmp(before, after, LootPlan::kSlotCount * sizeof(Slot)) != 0 ? kResSome : kResSame;
+    }
+
+    void ResultTable::Finish(const Item& item, Result result, std::uint32_t now, std::uint32_t tick)
+    {
+        LootRuntime::RowTotals& totals = LootRuntime::g_rowTotals[item.row];
+        const std::uint32_t age = LootRuntime::TickAge(now, item.sentMs);
+        bool first = !item.slots && result == kResGone;
+        for (std::uint32_t i = 0; i < LootPlan::kSlotCount && item.slots; ++i) // only if there was something in it
+            first = first || ((result == kResEmpty || result == kResSome) && !item.before[i].Empty());
+        if (first)
+        {
+            // Before the count: the worker reads the time once it sees the first result.
+            std::uint32_t none = 0;
+            totals.firstMs.compare_exchange_strong(none, age + 1, std::memory_order_relaxed);
+        }
+        totals.results[result].fetch_add(1, std::memory_order_release);
+        if (!item.slots)
+            return;
+        AttemptLine line = item.line;
+        line.result = result;
+        line.resultMs = age;
+        line.resultTick = tick;
+        g_attempts.Push(line);
+    }
+
+    void ResultTable::Clear()
+    {
+        for (int i = 0; i < m_count; ++i)
+            Finish(m_items[i], kResDropped, m_lastCheck, 0);
+        m_count = 0;
+        m_lastCheck = 0;
+    }
+
+    void ResultTable::Add(std::uint32_t id, std::uint8_t row, std::uint16_t tmpl, const AttemptLine* line, const Slot* before,
+        std::uint32_t now, std::uint32_t tick)
+    {
+        if (id == 0 || row >= 4)
+            return;
+        Item item{};
+        item.id = id;
+        item.sentMs = now;
+        item.sentTick = tick;
+        item.tmpl = tmpl;
+        item.row = row;
+        item.slots = line != nullptr;
+        if (line != nullptr)
+            item.line = *line;
+        if (before != nullptr)
+        {
+            item.line.haveBefore = 1;
+            for (std::uint32_t i = 0; i < LootPlan::kSlotCount; ++i)
+            {
+                item.before[i] = before[i];
+                item.line.before[i] = before[i].Empty() ? 0 : before[i].count;
+            }
+        }
+        bool room = m_count < kSize;
+        for (int i = 0; i < m_count; ++i)
+            room = room && m_items[i].id != id; // the first check keeps running
+        if (!room)
+        {
+            Finish(item, kResDropped, now, tick);
+            return;
+        }
+        if (m_count == 0)
+            m_lastCheck = now;
+        m_items[m_count++] = item;
+    }
+
+    void ResultTable::Check(std::uint32_t now, std::uint32_t tick, ProbeFn probe, void* context)
+    {
+        if (m_count == 0 || now - m_lastCheck < kResultCheckMs)
+            return;
+        const bool gap = now - m_lastCheck >= kResultGapMs;
+        m_lastCheck = now;
+        int kept = 0;
+        for (int i = 0; i < m_count; ++i)
+        {
+            Item& item = m_items[i];
+            Result result = gap ? kResDropped : kResNone;
+            if (!gap)
+            {
+                Probe found;
+                probe(context, item.id, item.tmpl, item.slots, found);
+                const bool late = now - item.sentMs >= kResultMs;
+                if (found.gone)
+                    result = kResGone;
+                else if (!item.slots)
+                    result = late ? kResThere : kResNone;
+                else
+                {
+                    // Slots count only in a later game tick: the event is handled between ticks.
+                    const bool known = item.line.haveBefore != 0 && found.slotsRead && tick != item.sentTick;
+                    const Result compared = known ? CompareSlots(item.before, found.slots) : kResUnknown;
+                    if (compared == kResEmpty || late)
+                        result = compared;
+                    item.line.haveAfter = known ? 1 : 0;
+                    for (std::uint32_t k = 0; k < LootPlan::kSlotCount; ++k)
+                        item.line.after[k] = found.slots[k].Empty() ? 0 : found.slots[k].count;
+                }
+                if (found.gone)
+                    item.line.haveAfter = 0;
+            }
+            if (result == kResNone)
+            {
+                if (kept != i)
+                    m_items[kept] = item;
+                ++kept;
+            }
+            else
+                Finish(item, result, now, tick);
+        }
+        m_count = kept;
+    }
+
+    // ---- the pass (game calls) ----
+
+    namespace
+    {
+        using namespace LootRuntime;
+
+        struct PassContext
+        {
+            std::uint8_t* record;
+            void* world;
+            std::uint32_t playerId;
+            const std::int64_t* playerPos;
+            std::uint32_t now;       // pass clock
+            std::uint32_t realNow;
+            std::uint32_t tick;
+            std::uint32_t generation;
+            std::uint32_t rows;
+            bool plants;
+            bool chests;
+            float groundR, corpseR, chestR;
+            std::uint32_t budget;
+            std::uint32_t seq;
+            StepConfig config;
+            Rights rights;
+            const float* aabb;
+            std::uint32_t chestsSeen; // chests in the box so far
+            bool fault;
+            bool stop;               // no more events in this pass
+            bool rightsBlocked;      // an entity got no event for lack of rights
+            // Entities in the box with a RandomLootLock, asked for at most once per pass.
+            bool locksAsked;
+            bool locksKnown;
+            std::uint32_t lockCount;
+            std::uint32_t locks[kResultsPerQuery];
+        };
+
+        std::uint64_t Accessor(const PassContext& c, std::uint32_t offset)
+        {
+            return *reinterpret_cast<const std::uint64_t*>(c.record + offset);
+        }
+
+        // True when id is a player the magnet has seen (a guest) other than the local player.
+        // The ring has a slot per server player (16): a guest loses its slot only to a 17th
+        // distinct id, and if it was seen in the last 10 s every row pauses instead
+        // (PlayerRing::Overflowed, R2-4).
+        bool IsOtherPlayer(std::uint32_t id, std::uint32_t localId)
+        {
+            if (id == 0 || id == localId)
+                return false;
+            for (int i = 0; i < PlayerRing::kSlots; ++i)
+                if (g_ring.id[i].load(std::memory_order_relaxed) == id)
+                    return true;
+            return false;
+        }
+
+        const std::uint8_t* GetComponentData(std::uint8_t* record, void* entity, std::uint32_t offset)
+        {
+            alignas(16) std::uint8_t out[64] = {};
+            void** result = g_fns.getComponent(out, entity, *reinterpret_cast<const std::uint64_t*>(record + offset));
+            return result != nullptr ? static_cast<const std::uint8_t*>(*result) : nullptr;
+        }
+
+        bool ReadSlots(std::uint8_t* record, void* entity, Slot* out)
+        {
+            const std::uint8_t* inventory = g_passChecks.slots ? GetComponentData(record, entity, g_offsets.inventory) : nullptr;
+            if (inventory != nullptr)
+                std::memcpy(out, inventory, LootPlan::kSlotCount * sizeof(Slot));
+            return inventory != nullptr;
+        }
+
+        bool EmitAccept(PassContext& c, std::uint32_t entityId, std::uint32_t offerId)
+        {
+            auto* ev = static_cast<std::uint8_t*>(g_fns.acceptAlloc(Accessor(c, g_offsets.acceptEvent)));
+            if (ev == nullptr)
+                return false;
+            std::memset(ev, 0, 0x18);
+            alignas(16) std::uint8_t out[64] = {};
+            const std::uint64_t* time = g_fns.time(c.world, out);
+            const std::uint64_t stamp = time != nullptr ? *time : 0;
+            std::memcpy(ev + 0x00, &stamp, 8);
+            std::memcpy(ev + 0x08, &c.playerId, 4);
+            std::memcpy(ev + 0x0C, &entityId, 4);
+            std::memcpy(ev + 0x10, &offerId, 4);
+            return true;
+        }
+
+        // The event of the game's E press. +0x78 (bypassInteraction) would skip the game's check that
+        // we own the accepted offer: it is cleared last and never set, for any row.
+        bool EmitLoot(PassContext& c, std::uint32_t entityId, std::uint32_t acceptedId, std::uint8_t& bypassByte)
+        {
+            const std::uint64_t queue = Accessor(c, g_offsets.lootEvent);
+            const std::uint16_t handle = g_fns.queueHandle(queue);
+            void* storage = g_fns.queueStorage(queue);
+            auto* ev = static_cast<std::uint8_t*>(g_fns.eventAlloc(storage, LootPlan::kHashLootInteractionEvent, 0x80, handle));
+            if (ev == nullptr)
+                return false;
+            std::memset(ev, 0, 0x80);
+            std::memcpy(ev + 0x08, &c.playerId, 4);
+            std::memcpy(ev + 0x0C, &entityId, 4);
+            std::memcpy(ev + 0x10, &acceptedId, 4);
+            ev[0x14] = 1; // lootAll: full stacks from every slot
+            struct { void* buffer; std::uint64_t capacity; } knowledge = { ev + 0x18, 8 };
+            g_fns.knowledge(&knowledge, c.world, Accessor(c, g_offsets.knowledgeTrigger), entityId);
+            ev[0x78] = 0;
+            bypassByte = ev[0x78];
+            return true;
+        }
+
+        // Same construction as the magnet at 0x2F4B4B (layout verified by LootPlan).
+        constexpr std::size_t kListBytes = 0x28 + 0x20 * 16;
+
+        bool CallQuery(PassContext& c, std::uint8_t* list, std::uint32_t hash)
+        {
+            __try
+            {
+                std::memset(list, 0, kListBytes);
+                std::uint8_t* inlineData = list + g_list.inlineOffset;
+                const std::uint64_t capacity = g_list.inlineCapacity;
+                std::memcpy(list + g_list.dataOffset, &inlineData, 8);
+                std::memcpy(list + g_list.capacityOffset, &capacity, 8);
+                std::memcpy(list + g_list.allocFnOffset, &g_fns.listAllocFn, 8);
+                g_fns.query(c.world, list, Accessor(c, g_offsets.entityGrid), c.aabb, hash, 0);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool ReleaseList(std::uint8_t* list)
+        {
+            __try
+            {
+                g_fns.listCleanup(list, 0, 0);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool CopyLocks(PassContext& c, const std::uint8_t* list)
+        {
+            __try
+            {
+                std::uint64_t count = 0;
+                const std::uint8_t* data = nullptr;
+                std::memcpy(&count, list + g_list.countOffset, 8);
+                std::memcpy(&data, list + g_list.dataOffset, 8);
+                // More than fit: whoever is missing would look like "no lock". Nothing is known then.
+                c.locksKnown = count <= kResultsPerQuery && (count == 0 || data != nullptr);
+                for (std::uint64_t i = 0; i < count && c.locksKnown; ++i)
+                    std::memcpy(&c.locks[c.lockCount++], data + 16 * i, 4);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                c.locksKnown = false;
+                return false;
+            }
+        }
+
+        // The box query with the RandomLootLock type: it tests the entity's current component bits,
+        // like getComponent. Asked only when an event is near, so most passes do not run it. The plan
+        // has checked the type; a fault anyway ends this pass's events and turns off only row 4.
+        LockState LockOf(PassContext& c, std::uint32_t id)
+        {
+            if (!g_passChecks.lockQuery || g_lockQueryOff.load(std::memory_order_relaxed) != 0)
+                return kLockUnknown;
+            if (!c.locksAsked)
+            {
+                c.locksAsked = true;
+                g_counters.lockQueries.fetch_add(1, std::memory_order_relaxed);
+                alignas(16) std::uint8_t list[kListBytes];
+                bool ok = CallQuery(c, list, LootPlan::kHashRandomLootLock) && CopyLocks(c, list);
+                ok = ReleaseList(list) && ok;
+                if (!ok)
+                {
+                    g_lockQueryOff.store(1, std::memory_order_relaxed);
+                    c.locksKnown = false;
+                    c.stop = true;
+                }
+            }
+            if (!c.locksKnown)
+                return kLockUnknown;
+            for (std::uint32_t i = 0; i < c.lockCount; ++i)
+                if (c.locks[i] == id)
+                    return kLockYes;
+            return kLockNo;
+        }
+
+        void Observe(PassContext& c, void* entity, Kind kind, Observation& o)
+        {
+            const std::uint8_t* offer = GetComponentData(c.record, entity, g_offsets.offer);
+            if (offer != nullptr)
+            {
+                o.offerPresent = true;
+                o.active2D = offer[LootPlan::kOfferIsOffered];
+                o.state2E = offer[LootPlan::kOfferIsDisabled];
+                std::memcpy(&o.owner, offer + LootPlan::kOfferOwner, 4);
+                std::memcpy(&o.acceptedId, offer + LootPlan::kOfferAcceptedId, 4);
+                std::memcpy(&o.currentId, offer + LootPlan::kOfferId, 4);
+                o.foreignOwner = IsOtherPlayer(o.owner, c.playerId);
+                if (o.foreignOwner)
+                    g_counters.foreignOwned.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (kind == kKindChest)
+            {
+                o.inventory = GetComponentData(c.record, entity, g_offsets.inventory) != nullptr;
+                const std::uint64_t lockAccessor = KnownAccessor(c.record, g_offsets.interactionLock, kAccLock);
+                const bool known = KnownAccessor(c.record, g_offsets.dynInteractionLock, kAccDynamicLock) != 0 && lockAccessor != 0;
+                const bool present = known && g_fns.hasComponent(entity, lockAccessor);
+                o.lockOk = ChestLockOk(known, present,
+                    present ? static_cast<const std::uint8_t*>(g_fns.staticComponent(entity, lockAccessor)) : nullptr,
+                    present ? GetComponentData(c.record, entity, g_offsets.dynInteractionLock) : nullptr, c.rights);
+                if (!o.lockOk)
+                    g_counters.lockedSkip.fetch_add(1, std::memory_order_relaxed);
+            }
+            else if (kind != kKindPlant && g_passChecks.bodies)
+            {
+                // The entity's components now, whatever query returned it. Without the plan's checks
+                // all of this stays "not ready".
+                o.inventory = GetComponentData(c.record, entity, g_offsets.inventory) != nullptr;
+                // hasComponent tests the same bit for both, so they can't be mixed up.
+                const std::uint64_t fixed = KnownAccessor(c.record, g_offsets.pickupItemStatic, kAccPickupStatic);
+                const std::uint64_t live = KnownAccessor(c.record, g_offsets.pickupItemDynamic, kAccPickupDynamic);
+                o.pickupKnown = fixed != 0 && live != 0;
+                o.pickupItem = o.pickupKnown && (g_fns.hasComponent(entity, fixed) || g_fns.hasComponent(entity, live));
+                const std::uint8_t* setup = GetComponentData(c.record, entity, g_offsets.inventorySetup);
+                o.setupDone = setup != nullptr && setup[LootPlan::kSetupInitialized] != 0;
+                const std::uint8_t* actor = GetComponentData(c.record, entity, g_offsets.actor);
+                o.dead = actor != nullptr ? g_fns.actorState(actor, LootPlan::kActorStateDead)
+                                          : KnownAccessor(c.record, g_offsets.actor, kAccActor) != 0;
+            }
+        }
+
+        // Sends what Step decided, if the record allows it. The record comes first, so an event that
+        // could not be sent is not tried again either.
+        void Act(PassContext& c, void* entity, Tracked& t, const Action& action, const std::int64_t* position)
+        {
+            const bool loot = action.type == kActLoot;
+            const Kind kind = static_cast<Kind>(t.kind);
+            Claim claim = kClaimOk;
+            if (kind == kKindChest)
+            {
+                claim = g_handled.ClaimChest(t.id, t.tmpl, position, loot);
+                if (claim == kClaimOk && !loot)
+                    g_handled.FindChest(t.id, t.tmpl, t.place); // it may have moved since it was in reach
+            }
+            else if (kind != kKindPlant || loot)
+                claim = g_handled.ClaimBody(t.id, t.tmpl, loot, action.id);
+            if (claim != kClaimOk)
+            {
+                --(loot ? t.loots : t.accepts);
+                t.phase = kPhaseDone;
+                t.info.end = claim == kClaimFull ? kEndRecordFull : kEndHandled;
+                return;
+            }
+            RowTotals& totals = g_rowTotals[RowOf(kind)];
+            Slot before[LootPlan::kSlotCount];
+            const bool slots = loot && kind != kKindPlant && ReadSlots(c.record, entity, before);
+            if (loot ? !EmitLoot(c, t.id, action.id, t.info.bypassByte) : !EmitAccept(c, t.id, action.id))
+            {
+                g_counters.allocFailed.fetch_add(1, std::memory_order_relaxed);
+                --(loot ? t.loots : t.accepts);
+                t.phase = kPhaseDone;
+                t.info.end = kEndSendFailed;
+                return;
+            }
+            --c.budget;
+            if (!loot)
+            {
+                g_counters.accept.fetch_add(1, std::memory_order_relaxed);
+                totals.accepts.fetch_add(1, std::memory_order_relaxed);
+                t.info.acceptTick = c.tick;
+                return;
+            }
+            g_counters.loot.fetch_add(1, std::memory_order_relaxed);
+            totals.sent.fetch_add(1, std::memory_order_relaxed);
+            t.info.lootTick = c.tick;
+            if (kind == kKindPlant)
+            {
+                g_results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, nullptr, nullptr, c.realNow, c.tick);
+                return;
+            }
+            if (kind != kKindChest)
+                t.info.lock = LockOf(c, t.id); // only for the log, so after the event
+            const AttemptLine line = LineFor(t);
+            g_results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, &line, slots ? before : nullptr, c.realNow, c.tick);
+        }
+
+        void ProcessEntity(PassContext& c, std::uint32_t id, QuerySource source)
+        {
+            if (c.stop)
+                return;
+            void* entity = g_fns.lookup(c.world, id);
+            if (entity == nullptr)
+                return;
+            const std::uint8_t* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(entity) + kEntityGuidOffset);
+            if (guid == nullptr)
+                return;
+            bool crop = false;
+            const LootTables::TemplateEntry* entry = FindTemplate(guid);
+            const Kind kind = Admit(entry, source, c.rows, c.plants, c.chests, crop);
+            if (crop)
+                g_counters.cropRefused.fetch_add(1, std::memory_order_relaxed);
+            // Where the handled chests nearby are now: also the finished ones, those out of reach and
+            // with row 4 off. A few per pass, in turn. This never allows an event.
+            bool keepPlace = false;
+            if (entry != nullptr && entry->kind == LootTables::kKindChest && source == kFromInventory && g_handled.ChestCount() != 0)
+            {
+                keepPlace = c.chestsSeen >= g_chestTurn && c.chestsSeen < g_chestTurn + kChestPlaces;
+                ++c.chestsSeen;
+            }
+            if (kind == kKindNone && !keepPlace)
+                return;
+            // Placed in the world, but nobody knows which part of its id stays the same.
+            if (kind == kKindCorpse && (id & LootPlan::kSceneIdBit) != 0 && !g_passChecks.sceneIds)
+                return;
+            const auto* transform = reinterpret_cast<const std::int64_t*>(GetComponentData(c.record, entity, g_offsets.currentTransform));
+            if (transform == nullptr)
+                return;
+            if (keepPlace)
+                g_handled.FindChest(id, static_cast<std::uint16_t>(entry - LootTables::kTemplates), transform);
+            if (kind == kKindNone)
+                return;
+            const double distance = FixedDistance(transform, c.playerPos);
+            const float radius = kind == kKindPlant ? c.groundR : kind == kKindChest ? c.chestR : c.corpseR;
+            if (!(distance <= radius))
+                return;
+            if (kind == kKindChest)
+                g_counters.chestHit.fetch_add(1, std::memory_order_relaxed);
+            else if (kind == kKindPlant)
+                g_counters.plantHit.fetch_add(1, std::memory_order_relaxed);
+            else
+                g_counters.corpseHit.fetch_add(1, std::memory_order_relaxed);
+
+            const auto tmpl = static_cast<std::uint16_t>(entry - LootTables::kTemplates);
+            Tracked* t = g_tracked.Touch(id, kind, tmpl, c.now, &LogDrop);
+            if (t == nullptr || t->passSeq == c.seq)
+                return; // table full, or already handled in this pass (no event twice per pass)
+            if (t->passSeq == 0) // new in the table
+            {
+                std::memcpy(t->place, transform, sizeof(t->place));
+                const HandledRecord::Body* body = kind != kKindChest ? g_handled.FindBody(id, tmpl) : nullptr;
+                if (body != nullptr && body->done == 0)
+                {
+                    // Left between our accept and the loot event: the same attempt goes on. Step
+                    // ends it if the accept is not ours any more (the player's own E too).
+                    t->phase = kPhaseAccepted;
+                    t->accepts = body->accepts;
+                    t->sentId = body->sentId;
+                    t->lastActionMs = c.now;
+                }
+                else if (kind == kKindChest ? g_handled.FindChest(id, tmpl, transform) != nullptr : body != nullptr)
+                {
+                    t->phase = kPhaseDone;
+                    t->info.end = kEndHandled;
+                }
+                else
+                    g_rowTotals[RowOf(kind)].found.fetch_add(1, std::memory_order_relaxed);
+            }
+            t->passSeq = c.seq;
+            if (t->phase == kPhaseDone)
+                return;
+            if (c.budget == 0)
+            {
+                g_counters.budgetStops.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            // A menu opened since the wrapper looked: nothing this time.
+            if (g_uiOpen.load(std::memory_order_relaxed) != 0)
+                return;
+            // The game may refuse this player's E: nothing, and no attempt is used up. Before the
+            // first accept, the waits start when the rights are there.
+            if (!MayLoot(c.rights))
+            {
+                c.rightsBlocked = true;
+                t->passes = 0;
+                if (t->accepts == 0)
+                    t->firstSeenMs = c.now;
+                return;
+            }
+
+            Observation o;
+            Observe(c, entity, kind, o);
+            if (kind == kKindChest && ChestReady(o))
+            {
+                o.lock = LockOf(c, id);
+                if (c.stop)
+                    return;
+            }
+            AttemptInfo& info = t->info;
+            info.world = c.generation;
+            info.source = source;
+            for (int k = 0; k < 3; ++k)
+                info.pos[k] = static_cast<float>(static_cast<double>(transform[k]) * (1.0 / 4294967296.0));
+            info.acceptedId = o.acceptedId;
+            info.offerId = o.currentId;
+            info.active2D = o.active2D;
+            info.state2E = o.state2E;
+            info.lock = o.lock;
+            info.seen = static_cast<std::uint8_t>((o.offerPresent ? kSeenOffer : 0) | (o.inventory ? kSeenInventory : 0) |
+                (o.pickupKnown ? kSeenPickupKnown : 0) | (o.pickupItem ? kSeenPickupItem : 0) | (o.setupDone ? kSeenSetupDone : 0) |
+                (o.dead ? kSeenDead : 0) | (o.lockOk ? kSeenLockOk : 0));
+
+            c.config.fixedLoot = IsFixedLoot(entry);
+            const Action action = Step(*t, o, c.now, c.playerId, c.config);
+            if (action.type != kActNone)
+                Act(c, entity, *t, action, transform);
+            if (t->phase == kPhaseDone)
+            {
+                if (kind != kKindChest)
+                    g_handled.EndBody(id, tmpl);
+                LogEnd(*t);
+            }
+        }
+
+        // Results are read inside a guarded block; the list is released in its own guarded block.
+        bool ProcessResults(PassContext& c, const std::uint8_t* list, QuerySource source)
+        {
+            __try
+            {
+                std::uint64_t count = 0;
+                const std::uint8_t* data = nullptr;
+                std::memcpy(&count, list + g_list.countOffset, 8);
+                std::memcpy(&data, list + g_list.dataOffset, 8);
+                g_counters.queryResults.fetch_add(static_cast<std::uint32_t>(count), std::memory_order_relaxed);
+                const std::uint64_t n = count < kResultsPerQuery ? count : kResultsPerQuery;
+                for (std::uint64_t i = 0; i < n && data != nullptr; ++i)
+                {
+                    std::uint32_t id = 0;
+                    std::memcpy(&id, data + 16 * i, 4);
+                    ProcessEntity(c, id, source);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void RunQuery(PassContext& c, std::uint32_t hash, QuerySource source)
+        {
+            alignas(16) std::uint8_t list[kListBytes];
+            const bool ok = CallQuery(c, list, hash) && ProcessResults(c, list, source);
+            if (!ReleaseList(list) || !ok)
+                c.fault = true;
+        }
+
+        HandledRecord::Alive AliveNow(void* context, std::uint32_t id, std::uint16_t tmpl, const std::int64_t** place)
+        {
+            const auto& c = *static_cast<const PassContext*>(context);
+            void* entity = g_fns.lookup(c.world, id);
+            if (entity == nullptr)
+                return HandledRecord::kGone;
+            const auto* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(entity) + kEntityGuidOffset);
+            if (guid == nullptr)
+                return HandledRecord::kUnknown;
+            if (CompareGuid(guid, LootTables::kTemplates[tmpl].guid) != 0)
+                return HandledRecord::kGone;
+            if (place != nullptr)
+                *place = reinterpret_cast<const std::int64_t*>(GetComponentData(c.record, entity, g_offsets.currentTransform));
+            return HandledRecord::kSame;
+        }
+
+        // Guarded like the queries: lookups by id of entities that may be gone.
+        bool Sweep(PassContext& c)
+        {
+            __try
+            {
+                g_handled.Sweep(&AliveNow, [](void*, std::uint32_t id, std::uint16_t tmpl) { g_tracked.Forget(id, tmpl, &LogDrop); }, &c);
+                g_tracked.Sweep(c.now, &LogDrop);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+    }
+
+    void InteractPass(void* record, void* world, std::uint32_t playerId, const std::int64_t* playerPos, std::uint32_t now,
+        std::uint32_t tick)
+    {
+        using namespace LootRuntime;
+        if (record == nullptr || world == nullptr || playerPos == nullptr || playerId == 0 || g_fns.query == nullptr ||
+            g_list.inlineOffset != 0x28 || g_list.inlineCapacity != 0x20)
+            return;
+        PassContext c{};
+        c.record = static_cast<std::uint8_t*>(record);
+        c.world = world;
+        c.playerId = playerId;
+        c.playerPos = playerPos;
+        c.realNow = now;
+        c.tick = tick;
+        c.generation = g_worldGeneration.load(std::memory_order_relaxed);
+        c.rows = g_effective.load(std::memory_order_relaxed);
+        c.plants = kPlantsAllowed && g_plantsAllowed.load(std::memory_order_relaxed) != 0;
+        c.chests = kChestsAllowed;
+        c.groundR = g_groundRadius.load(std::memory_order_relaxed);
+        c.corpseR = g_corpseRadius.load(std::memory_order_relaxed);
+        c.chestR = g_chestRadius.load(std::memory_order_relaxed);
+        c.budget = kEventsPerPass;
+        c.config.corpseDelayMs = g_corpseDelayMs.load(std::memory_order_relaxed);
+
+        const bool plantsOn = (c.rows & kRowGroundBit) != 0 && c.plants;
+        const bool corpsesOn = (c.rows & kRowCorpsesBit) != 0;
+        const bool chestsOn = (c.rows & kRowChestsBit) != 0 && c.chests;
+        if (!plantsOn && !corpsesOn && !chestsOn)
+            return;
+        // A pass only counts when the game has moved on since the last one.
+        if (g_frame.worldTracking && g_passSeq != 0 && tick == g_lastGameTick)
+            return;
+        const std::uint32_t sinceLast = g_passSeq == 0 ? 0 : now - g_lastPassMs;
+        c.now = g_passClock.load(std::memory_order_relaxed) + (sinceLast < kMaxPassStepMs ? sinceLast : kMaxPassStepMs);
+        g_passClock.store(c.now, std::memory_order_relaxed);
+        if (TickAge(now, g_lastPassMs) >= kUnseenExpireMs) // real time, and before any event
+            g_handled.EndPlaced([](void*, std::uint32_t id, std::uint16_t tmpl) { g_tracked.Forget(id, tmpl, &LogDrop, kEndUnseen); }, nullptr);
+        g_lastPassMs = now;
+        g_lastGameTick = tick;
+        c.seq = ++g_passSeq == 0 ? ++g_passSeq : g_passSeq;
+        c.rights = ReadRights(record, playerId);
+
+        const float half = PassHalfExtent(c.rows, c.plants, c.chests, c.groundR, c.corpseR, c.chestR);
+        alignas(16) float aabb[8] = {};
+        constexpr float kScale = 1.0f / 4294967296.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            const float centre = static_cast<float>(playerPos[k]) * kScale;
+            aabb[k] = centre - half;
+            aabb[4 + k] = centre + half;
+        }
+        c.aabb = aabb;
+
+        RunQuery(c, LootPlan::kHashInventory, kFromInventory);
+        if (!c.fault && !c.stop && (plantsOn || corpsesOn))
+            RunQuery(c, LootPlan::kHashDestroyOnLoot, kFromDestroyOnLoot);
+        if (!c.fault && !c.stop && corpsesOn)
+            RunQuery(c, LootPlan::kHashDisableColliderModeChanges, kFromDeadMarker);
+        g_chestTurn = c.chestsSeen > g_chestTurn + kChestPlaces ? g_chestTurn + kChestPlaces : 0;
+        if (!c.fault && !Sweep(c))
+            c.fault = true;
+        if (c.rightsBlocked)
+            g_counters.rightsBlocked.fetch_add(1, std::memory_order_relaxed);
+        g_handledBodies.store(static_cast<std::uint32_t>(g_handled.BodyCount()), std::memory_order_relaxed);
+        g_handledChests.store(static_cast<std::uint32_t>(g_handled.ChestCount()), std::memory_order_relaxed);
+        if (g_handled.BodiesFull() || g_handled.ChestsFull())
+            g_recordsFull.fetch_or((g_handled.BodiesFull() ? 1u : 0u) | (g_handled.ChestsFull() ? 2u : 0u), std::memory_order_relaxed);
+        if (c.fault)
+        {
+            // Fail closed: the worker sees the fault and turns the pass rows off (reason 2). The
+            // latch is never cleared, so a worker tick that already computed "pass ok" before it
+            // saw this fault cannot switch the pass back on (R2-3); the wrapper checks it too.
+            g_passLatchedOff.store(1, std::memory_order_relaxed);
+            g_passEnabled.store(0, std::memory_order_relaxed);
+            g_passFaults.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    namespace
+    {
+        struct ProbeContext
+        {
+            std::uint8_t* record;
+            void* world;
+        };
+
+        void ProbeEntity(void* context, std::uint32_t id, std::uint16_t tmpl, bool slots, Probe& out)
+        {
+            const auto& c = *static_cast<const ProbeContext*>(context);
+            void* entity = LootRuntime::g_fns.lookup(c.world, id);
+            out.gone = entity == nullptr;
+            if (entity == nullptr || !slots)
+                return;
+            const auto* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(entity) + kEntityGuidOffset);
+            if (guid == nullptr)
+                return;
+            out.gone = CompareGuid(guid, LootTables::kTemplates[tmpl].guid) != 0; // another entity has the id now
+            if (!out.gone)
+                out.slotsRead = ReadSlots(c.record, entity, out.slots);
+        }
+    }
+
+    void CheckResults(void* record, void* world, std::uint32_t now, std::uint32_t tick)
+    {
+        // lookup is only known to be valid when the whole pass resolved.
+        if (g_results.Pending() == 0 || LootRuntime::g_resultsOff.load(std::memory_order_relaxed) != 0 ||
+            LootRuntime::g_fns.query == nullptr || record == nullptr || world == nullptr)
+            return;
+        ProbeContext context{ static_cast<std::uint8_t*>(record), world };
+        __try
+        {
+            g_results.Check(now, tick, &ProbeEntity, &context);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            LootRuntime::g_resultsOff.store(1, std::memory_order_relaxed);
+        }
+    }
+}
