@@ -1501,38 +1501,43 @@ namespace
         return 8.0f;
     }
 
-    // canTake: eax = the amount of the stack; the caller compares it with what doesn't fit ([rsp+58h])
-    // and refuses if nothing fits. installed: entered through the patched site.
+    // canTake from the replaced instruction on: eax = the amount of the stack (item +0x10E), which the
+    // game then compares with what doesn't fit ([rsp+58h]). True = the game refuses the item.
+    bool RunCanTake(StubRig& rig, std::uint64_t target, std::uint32_t rest, std::uint16_t amount, HarnessCtx& c)
+    {
+        static std::uint8_t item[0x200];
+        std::memcpy(item + 0x10E, &amount, 2);
+        // mov dword [rsp+58h],rest ; jmp [rip+0] ; dq target
+        const std::uint8_t code[14] = { 0xC7, 0x44, 0x24, 0x58, 0, 0, 0, 0, 0xFF, 0x25, 0, 0, 0, 0 };
+        std::uint8_t* const shim = rig.block + 0x305000;
+        std::memcpy(shim, code, sizeof(code));
+        std::memcpy(shim + 4, &rest, 4);
+        std::memcpy(shim + sizeof(code), &target, 8);
+        FlushInstructionCache(GetCurrentProcess(), shim, 32);
+        PrepareCtx(c, reinterpret_cast<std::uint64_t>(shim));
+        c.inRbx = reinterpret_cast<std::uint64_t>(item);
+        reinterpret_cast<HarnessFn>(rig.harness)(&c);
+        CHECK(c.exitCode == kExitCanTake, "canTake stub returns (exit %u)", c.exitCode);
+        return rest >= static_cast<std::uint32_t>(c.outGpr[0]);
+    }
+
+    // installed: entered through the patched site.
     void TestPartialStub(StubRig& rig, const LootPlan::Plan& plan, bool installed)
     {
-        const auto run = reinterpret_cast<HarnessFn>(rig.harness);
         const DWORD self = GetCurrentThreadId();
-        static std::uint8_t item[0x200];
         static HarnessCtx c;
         const std::uint64_t target = installed ? reinterpret_cast<std::uint64_t>(rig.block + plan.extras[LootPlan::kExtraPartial].rva)
                                                : reinterpret_cast<std::uint64_t>(rig.code + LootPatch::kCodeStubPartial);
-        std::uint8_t* const shim = rig.block + 0x305000;
         const auto take = [&](std::uint32_t rest, std::uint16_t amount, bool& partial) {
-            // mov dword [rsp+58h],rest ; jmp [rip+0] ; dq target
-            const std::uint8_t code[14] = { 0xC7, 0x44, 0x24, 0x58, 0, 0, 0, 0, 0xFF, 0x25, 0, 0, 0, 0 };
-            std::memcpy(shim, code, sizeof(code));
-            std::memcpy(shim + 4, &rest, 4);
-            std::memcpy(shim + sizeof(code), &target, 8);
-            FlushInstructionCache(GetCurrentProcess(), shim, 32);
-            PrepareCtx(c, reinterpret_cast<std::uint64_t>(shim));
-            c.inRbx = reinterpret_cast<std::uint64_t>(item);
-            std::memcpy(item + 0x10E, &amount, 2);
             rig.data->partial = 0;
-            run(&c);
-            CHECK(c.exitCode == kExitCanTake, "canTake stub returns (exit %u)", c.exitCode);
+            const bool refused = RunCanTake(rig, target, rest, amount, c);
             partial = rig.data->partial == self;
             CHECK(partial || rig.data->partial == 0, "nobody else's thread");
-            const std::uint32_t eax = static_cast<std::uint32_t>(c.outGpr[0]);
             HarnessCtx expect = c;
             expect.inGpr[0] = c.outGpr[0];
             CheckPreserved(expect, "canTake stub", 0);
             CHECK((c.outGpr[0] >> 32) == 0, "eax is written as a dword");
-            return rest >= eax; // the game's own test: refuse
+            return refused;
         };
         const struct { std::uint32_t rest; std::uint16_t amount; bool vanilla, whole; } rows[] = {
             { 0, 1, false, false }, { 1, 1, true, true }, { 0, 40, false, false }, { 1, 40, false, true }, { 39, 40, false, true },
@@ -8962,6 +8967,7 @@ namespace
         bool inBase, fits, hasLive, hasTemplate;
         LootRuntime::PickupItemData live, fromTemplate;
         int fault;                               // which of our own reads faults, see below
+        float openAt[2];                         // blocked, but not for a ray with these two heights
     };
     static_assert(offsetof(GateItem, guid) == LootRuntime::kEntityGuidOffset, "guid pointer at +0x28");
     enum GateFault : int { kFaultNone, kFaultLive, kFaultLiveData, kFaultStatic, kFaultStaticData, kFaultAreaLoot, kFaultGuid };
@@ -8973,6 +8979,8 @@ namespace
         bool extended;
         GateCause cause;
         std::uint32_t scratchId, stage; // after hook A
+        float rays[2];                  // the heights the game's sight ray would use
+        bool pulled;                    // hook N: too far to take, so the game pulls it to the player
     };
     struct GateGame
     {
@@ -8981,6 +8989,8 @@ namespace
         std::vector<GateStep> steps;       // of the last magnet call
         std::function<void(GateItem&)> between; // after hook A, for each item that got past it
         int itemReads = 0;                 // of the live component
+        bool gate = false;                 // the magnet's second argument, for items of its own reach
+        int room = -1;                     // of the bag, as it was before the call; -1 = GateItem::fits decides
         int calls = 0, extendedCalls = 0;
     };
     GateGame g_gates;
@@ -9053,7 +9063,10 @@ namespace
             return kCauseRange;
         if (g_gates.between)
             g_gates.between(item);
-        if (item.blocked && !item.areaLoot)
+        step.rays[0] = rig.data->rayPlayer;
+        step.rays[1] = rig.data->rayItem;
+        const bool open = item.openAt[0] != 0.0f && item.openAt[0] == step.rays[0] && item.openAt[1] == step.rays[1];
+        if (item.blocked && !open && !item.areaLoot)
             return kCauseSight;
         if (!item.hasLive)
             return kCauseData;
@@ -9066,26 +9079,40 @@ namespace
         run(&c);
         if (c.exitCode == kExitSkip)
             return kCauseRange;
-        if (c.exitCode != kExitAfterGate)
-            return kCauseLeft; // the collect gate is closed here
+        if (c.exitCode != kExitAfterGate && !g_gates.gate)
+            return kCauseLeft; // the collect gate is closed
         const LootRuntime::PickupItemData& data = item.live.itemId != 0 ? item.live : item.fromTemplate;
         if (data.itemId == 0 || data.amount == 0 || !item.fits)
+            return kCauseCanTake;
+        const std::uint32_t rest = g_gates.room < 0 || data.amount <= g_gates.room ? 0 : data.amount - g_gates.room;
+        if (RunCanTake(rig, reinterpret_cast<std::uint64_t>(rig.code + LootPatch::kCodeStubPartial), rest,
+                static_cast<std::uint16_t>(data.amount), c))
             return kCauseCanTake;
         prepare(LootPatch::kCodeStubN);
         SetXmm(c, 12, 0.5f);
         run(&c);
+        step.pulled = c.exitCode == kExitPull;
         return c.exitCode == kExitTake ? kCauseTaken : kCauseLeft;
     }
 
-    void GateMagnet(void* record, std::uintptr_t)
+    void* GateLookup(void*, std::uint32_t id)
+    {
+        for (GateItem* item : g_gates.items)
+            if (item->id == id)
+                return item;
+        return nullptr;
+    }
+
+    void GateMagnet(void* record, std::uintptr_t gate)
     {
         ++g_gates.calls;
+        g_gates.gate = gate != 0;
         g_gates.extendedCalls += LootRuntime::g_data->extActive;
         g_gates.steps.clear();
         const std::vector<GateItem*> items = g_gates.items;
         for (GateItem* item : items)
         {
-            GateStep step = { item->id, false, kCauseRange, 0, 0 };
+            GateStep step = { item->id, false, kCauseRange, 0, 0, {}, false };
             step.cause = RunGateItem(record, *item, step);
             g_gates.steps.push_back(step);
         }
@@ -9155,6 +9182,7 @@ namespace
         f.staticComponent = &GateStatic;
         f.hasComponent = &GateHas;
         f.rights = &FakeRights;
+        f.lookup = &GateLookup;
         SetGameFns(f);
         SetLooseOffsets();
         SetRightsRecord(record, g_rightsInfos);
@@ -9731,6 +9759,474 @@ namespace
         g_gates = GateGame{};
     }
 
+    // ---- the exclusion list, whole stacks and the sight ray, through the stubs (CONTRACTS.md 9, 10.2, 10.3) ----
+
+    LootFilter::ItemFilter ListOf(std::uint32_t id)
+    {
+        LootFilter::ItemFilter list;
+        CHECK(LootFilter::Build(list, &id, 1, 1), "list");
+        return list;
+    }
+
+    struct LooseRig
+    {
+        StubRig& rig;
+        std::uint32_t tick = 1000, nextId = 500;
+        explicit LooseRig(const LootPlan::Plan& plan) : rig(BuildRig(plan))
+        {
+            CHECK(rig.ok, "stub rig");
+            if (!rig.ok)
+                return;
+            SetUpGates(rig);
+            LootRuntime::g_protectStacks.store(1);
+            LootRuntime::g_partialInstalled.store(1);
+            LootRuntime::g_raysInstalled.store(1);
+            NewWorld();
+        }
+        ~LooseRig()
+        {
+            using namespace LootRuntime;
+            g_protectStacks.store(1);
+            g_partialInstalled.store(0);
+            g_raysInstalled.store(0);
+            g_shelfRays.store(0);
+            g_filterGamePickup.store(1);
+            g_overlapSeen.store(0);
+            g_uiOpen.store(0);
+            g_effective.store(0);
+            g_localIdentity.store(0);
+            g_looseInstalled.store(0);
+            g_itemList = &g_emptyList;
+            g_input = FakeInput{};
+            g_data = nullptr;
+            g_trampoline = nullptr;
+            ResetHookState();
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            VirtualFree(rig.block, 0, MEM_RELEASE);
+            g_gates = GateGame{};
+        }
+        void NewWorld()
+        {
+            using namespace LootRuntime;
+            ResetHookState();
+            g_localIdentity.store(0);
+            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            const std::vector<GateItem*> items = g_gates.items;
+            g_gates.items.clear();
+            LootMagnetWrapper(g_gateRecord, 0);
+            g_gates.items = items;
+            g_localIdentity.store(PackIdentity(g_worldGeneration.load(), 5));
+        }
+        GateItem Make(float distance, std::uint32_t itemId, std::uint32_t amount = 1)
+        {
+            GateItem item = {};
+            item.guid = kGateGuid;
+            item.id = nextId++;
+            item.distance = distance;
+            item.ground = item.fits = item.hasLive = item.hasTemplate = true;
+            item.live.itemId = itemId;
+            item.live.amount = static_cast<decltype(item.live.amount)>(amount);
+            return item;
+        }
+        // One magnet call, extended or not. gate = its second argument. Returns whether it was extended.
+        bool Call(bool extend, bool gate)
+        {
+            using namespace LootRuntime;
+            if (LootInteract::PlayerState* p = LootInteract::FindPlayer(5, g_localIdentity.load(), GetTickCount()))
+            {
+                p->lastExtTick = GetTickCount() - (extend ? 1000 : 0);
+                p->itemsWait = false;
+            }
+            return Tick(gate);
+        }
+        // The same without touching the 10 Hz of the extension.
+        bool Tick(bool gate)
+        {
+            using namespace LootRuntime;
+            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            const int before = g_gates.extendedCalls;
+            LootMagnetWrapper(g_gateRecord, gate ? 1 : 0);
+            CHECK(Idle(), "nothing of the call is left");
+            return g_gates.extendedCalls != before;
+        }
+        bool Idle() const
+        {
+            const LootPatch::StubData& d = *rig.data;
+            bool idle = d.extActive == 0 && d.extThread == 0 && d.scratchId == 0 && d.scratchRange == 0.0f && d.stage == 0 && d.boxSize == 7.0f &&
+                d.rayPlayer == 0.25f && d.rayItem == 0.25f && d.watched == 0;
+            for (long thread : d.wholeOnly)
+                idle = idle && thread == 0;
+            return idle;
+        }
+        static int Taken()
+        {
+            int bits = 0;
+            for (std::size_t i = 0; i < g_gates.steps.size(); ++i)
+                bits |= g_gates.steps[i].cause == kCauseTaken || g_gates.steps[i].pulled ? 1 << i : 0;
+            return bits;
+        }
+    };
+
+    // Each way a loose item can reach the player, with one item on the list and one that isn't.
+    void TestLooseFilter(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        g_protectStacks.store(0); // both items in one call
+        constexpr std::uint32_t kStone = 1234, kTwig = 4321;
+        const LootFilter::ItemFilter noStones = ListOf(kStone);
+        static GateItem stone, twig;
+        const auto fresh = [&](float distance) {
+            stone = r.Make(distance, kStone);
+            twig = r.Make(distance, kTwig);
+            g_gates.items = { &stone, &twig };
+            g_itemList = &noStones;
+            g_uiOpen.store(0);
+            g_effective.store(kRowGroundBit | kRowDropsBit);
+            g_filterGamePickup.store(1);
+            g_overlapSeen.store(0);
+            g_input = FakeInput{};
+            r.NewWorld();
+        };
+        const auto autoCollect = [](bool on) {
+            const std::uint16_t flags = on ? 0x9234 : 0x8234;
+            std::memcpy(g_input.options + 0x5B8, &flags, 2);
+        };
+        constexpr int kBoth = 3, kTwigOnly = 2;
+        const float ways[] = { 0.3f, 1.0f }; // the magnet takes at once below 0.5 m, else it pulls
+
+        fresh(6.0f);
+        CHECK(r.Call(true, false) && r.Taken() == kTwigOnly && g_gates.steps[1].extended && !g_gates.steps[0].extended,
+            "extended: the listed item doesn't even get a candidate slot");
+        for (float distance : ways)
+        {
+            // The magnet's second argument is set because auto-collect is on. No key: the list counts.
+            fresh(distance);
+            autoCollect(true);
+            CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly && !g_gates.steps[0].extended, "%g m, the game's own call between two extended ones", distance);
+            CHECK(r.Call(true, true) && (r.Taken() & 1) == 0, "%g m, an extended call: the listed item stays with the game's own rules, too", distance);
+            fresh(distance);
+            autoCollect(true);
+            g_uiOpen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, menu or map open", distance);
+            fresh(distance);
+            g_effective.store(0);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, every row off", distance);
+            fresh(distance);
+            g_overlapSeen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, extension off for good after an overlap", distance);
+            // The key: everything, whatever the list says.
+            fresh(distance);
+            g_input.held = true;
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held", distance);
+            g_uiOpen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held with a menu open", distance);
+            // Not our player (yet), or the option is off: the game decides.
+            fresh(distance);
+            g_localIdentity.store(0);
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, player not recognised", distance);
+            fresh(distance);
+            g_filterGamePickup.store(0);
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, filter_game_pickup off", distance);
+            fresh(6.0f);
+            g_filterGamePickup.store(0);
+            CHECK(r.Call(true, true) && r.Taken() == kTwigOnly, "filter_game_pickup off: extended items still obey the list");
+            // A damaged list: nothing by itself. An empty one: everything.
+            fresh(distance);
+            LootFilter::ItemFilter paused = noStones;
+            paused.state = LootFilter::kPaused;
+            g_itemList = &paused;
+            CHECK(!r.Call(false, true) && r.Taken() == 0 && r.Call(true, true) && r.Taken() == 0, "%g m, list paused", distance);
+            g_itemList = &g_emptyList;
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, empty list", distance);
+            // An item whose data can't be read could be a listed one.
+            fresh(distance);
+            twig.fault = kFaultLive;
+            CHECK(!r.Call(false, true) && r.Taken() == 0 && g_itemReadOff.load() == 1, "%g m, unreadable item: left", distance);
+            g_itemList = &g_emptyList;
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, unreadable, but nothing is on the list", distance);
+            g_itemReadOff.store(0); // as after a restart
+            // The list changes while the call runs.
+            fresh(distance);
+            g_itemList = &g_emptyList;
+            g_gates.between = [&](GateItem& item) {
+                if (item.id == stone.id)
+                    g_itemList = &noStones;
+            };
+            CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly, "%g m, on the list since a moment", distance);
+            g_gates.between = nullptr;
+        }
+        // Two calls at once: the inner one ends without taking the outer one's rules away.
+        fresh(0.3f);
+        static GateItem inner;
+        inner = r.Make(0.3f, kStone);
+        int depth = 0, innerTaken = 0;
+        g_gates.between = [&](GateItem& item) {
+            if (depth++ != 0 || item.id != stone.id)
+                return;
+            const std::vector<GateItem*> items = g_gates.items;
+            const std::vector<GateStep> steps = g_gates.steps;
+            g_gates.items = { &inner };
+            std::thread([&] { LootMagnetWrapper(g_gateRecord, 1); }).join();
+            innerTaken = r.Taken();
+            g_gates.items = items;
+            g_gates.steps = steps;
+        };
+        SetFrame(g_gateFrame, kRoleServer, ++r.tick, 0x1000);
+        LootMagnetWrapper(g_gateRecord, 1);
+        CHECK(depth == 3 && innerTaken == 0 && r.Taken() == kTwigOnly && r.Idle(), "overlapping calls on two threads: both obey the list");
+        g_gates.between = nullptr;
+
+        // The lines: what was left, once per item and reason, and what was taken after all.
+        fresh(3.0f);
+        LooseTry line;
+        while (g_looseRing.Pop(line))
+        {
+        }
+        CHECK(r.Call(true, false) && r.Call(true, false) && g_looseRing.Pop(line) && line.id == stone.id && line.reason == kReasonExcluded &&
+                !line.laterTaken && line.item.itemId == kStone && !g_looseRing.Pop(line),
+            "one line: excluded");
+        g_itemList = &g_emptyList;
+        CHECK(r.Call(true, false) && (r.Taken() & 1) != 0 && g_looseRing.Pop(line) && line.id == stone.id && line.reason == kReasonExcluded &&
+                line.laterTaken && !g_looseRing.Pop(line),
+            "taken off the list: collected, one more line");
+    }
+
+    // A bag with room for 1.4 stacks and three stacks on the ground.
+    void TestStacks(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        constexpr std::uint32_t kStone = 1234;
+        constexpr int kStack = 40, kRoom = 56, kArrives = 4; // ticks from the event to the item in the bag
+        struct Outcome
+        {
+            int inBag, onGround, lost, ticks;
+        };
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        const auto play = [&](bool protect, bool key, float distance, int room, int stacks) {
+            g_protectStacks.store(protect ? 1 : 0);
+            g_input.held = key;
+            static std::vector<GateItem> ground;
+            ground.clear();
+            for (int i = 0; i < stacks; ++i)
+                ground.push_back(r.Make(distance, kStone, kStack));
+            g_gates.items.clear();
+            for (GateItem& item : ground)
+                g_gates.items.push_back(&item);
+            r.NewWorld();
+            Outcome o{ 0, 0, 0, 0 };
+            struct Flying
+            {
+                GateItem* item;
+                int left;
+            };
+            std::vector<Flying> flying;
+            int last = 0;
+            for (int t = 0; t < 60; ++t)
+            {
+                // The pickup handler gives what fits; the entity is gone, and so is the rest.
+                for (std::size_t i = 0; i < flying.size();)
+                {
+                    if (--flying[i].left > 0)
+                    {
+                        ++i;
+                        continue;
+                    }
+                    const int fits = (std::min)(kStack, room - o.inBag);
+                    if (fits > 0)
+                    {
+                        o.inBag += fits;
+                        o.lost += kStack - fits;
+                        g_gates.items.erase(std::find(g_gates.items.begin(), g_gates.items.end(), flying[i].item));
+                        last = t;
+                    }
+                    flying.erase(flying.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+                g_gates.room = room - o.inBag;
+                const std::vector<GateItem*> before = g_gates.items;
+                r.Tick(true);
+                int taken = 0;
+                for (std::size_t i = 0; i < before.size(); ++i)
+                    if (g_gates.steps[i].cause == kCauseTaken)
+                    {
+                        ++taken;
+                        if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i]; }))
+                            flying.push_back({ before[i], kArrives });
+                    }
+                CHECK(!protect || key || taken <= 1, "one take per call (%d)", taken);
+                Sleep(16);
+            }
+            o.onGround = static_cast<int>(g_gates.items.size()) * kStack;
+            o.ticks = last;
+            CHECK(o.inBag + o.onGround + o.lost == stacks * kStack, "every item is somewhere");
+            g_input.held = false;
+            return o;
+        };
+        for (float distance : { 0.3f, 3.0f })
+        {
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            const Outcome o = play(true, false, distance, kRoom, 3);
+            CHECK(o.lost == 0 && o.inBag == kStack && o.onGround == 2 * kStack, "%g m: one stack in the bag, two on the ground, nothing lost (%d, %d, %d)",
+                distance, o.inBag, o.onGround, o.lost);
+            int partial = 0;
+            while (g_looseRing.Pop(line))
+                partial += line.reason == kReasonPartialStack && line.outcome == kPartialRefused ? 1 : 0;
+            CHECK(partial == 2, "%g m: two lines with partial_stack (%d)", distance, partial);
+            const Outcome old = play(false, false, distance, kRoom, 3);
+            CHECK(old.lost != 0, "%g m: without the rule, %d of 120 are lost", distance, old.lost);
+        }
+        // Enough room: all of them, one after the other and faster than one per 100 ms.
+        const Outcome all = play(true, false, 3.0f, 5 * kStack, 5);
+        CHECK(all.lost == 0 && all.inBag == 5 * kStack && all.ticks <= 45, "five stacks in %d ticks", all.ticks);
+        // The key: what fits is taken, as in the game.
+        const Outcome key = play(true, true, 0.3f, 16, 1);
+        CHECK(key.inBag == 16 && key.lost == 24, "key held: the game's own rule (%d in the bag)", key.inBag);
+        // Somebody without rules: the same.
+        g_gates.room = 16;
+        static GateItem one;
+        one = r.Make(0.3f, kStone, kStack);
+        g_gates.items = { &one };
+        r.NewWorld();
+        g_localIdentity.store(0);
+        r.Tick(true);
+        CHECK(r.Taken() == 1, "no rules: the game's own canTake");
+    }
+
+    // The sight ray of a blocked item gets other heights, only for this item, and never more than six times.
+    void TestShelfRays(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        static GateItem shelf, other;
+        const auto fresh = [&](float distance, float player, float item) {
+            shelf = r.Make(distance, 1);
+            shelf.blocked = true;
+            shelf.openAt[0] = player;
+            shelf.openAt[1] = item;
+            other = r.Make(2.0f, 2);
+            other.fits = false; // stays, and never blocked
+            g_gates.items = { &shelf, &other };
+            r.NewWorld();
+        };
+        const auto heights = [&](float& player, float& item) {
+            const bool extended = r.Call(true, false);
+            CHECK(g_gates.steps[1].rays[0] == 0.25f && g_gates.steps[1].rays[1] == 0.25f, "the next item has the game's own heights");
+            player = g_gates.steps[0].rays[0];
+            item = g_gates.steps[0].rays[1];
+            return extended && g_gates.steps[0].extended;
+        };
+        float p = 0.0f, i = 0.0f;
+        // Off: always the game's own.
+        g_shelfRays.store(0);
+        fresh(2.0f, 0.05f, 0.05f);
+        for (int n = 0; n < 4; ++n)
+            CHECK(!heights(p, i) || (p == 0.25f && i == 0.25f), "off");
+        g_shelfRays.store(1);
+        fresh(2.0f, 0.0f, 0.0f);
+        LooseCache::Entry* entry = nullptr;
+        int changed = 0, tries = 0;
+        for (int n = 0; n < 12; ++n)
+        {
+            if (entry != nullptr)
+                entry->missed = 0; // no wait for the back-off
+            const bool extended = heights(p, i);
+            entry = LootInteract::g_players[0].loose.Find(shelf.id, GetTickCount());
+            REQUIRE(extended && entry != nullptr, "try %d", n);
+            ++tries;
+            const bool own = p == 0.25f && i == 0.25f;
+            changed += own ? 0 : 1;
+            CHECK(n == 0 || n > 6 ? own : n % 2 != 0 ? p == 0.05f && i == 0.05f : p == 0.6f && i == 0.1f, "try %d: %g/%g", n, p, i);
+        }
+        CHECK(changed == kRayTries && tries == 12, "%d of %d tries with other heights", changed, tries);
+        // Walking away and back starts again.
+        shelf.distance = 4.5f;
+        CHECK(heights(p, i) && p == 0.25f && i == 0.25f, "farther away: the game's own heights");
+        shelf.distance = 2.0f;
+        entry->missed = 0;
+        CHECK(heights(p, i) && p == 0.05f && entry->rays == 1, "a new approach: from the start (%g, %u)", p, entry->rays);
+        // Too far away: the game's own.
+        fresh(3.2f, 0.0f, 0.0f);
+        for (int n = 0; n < 3; ++n)
+            CHECK(heights(p, i) && p == 0.25f && i == 0.25f, "beyond 3 m");
+        // Each pair can be the one that works. The line says what helped.
+        for (int pair = 1; pair < 3; ++pair)
+        {
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            fresh(2.0f, kRayPairs[pair][0], kRayPairs[pair][1]);
+            int calls = 0;
+            while (calls < 6 && (r.Taken() & 1) == 0)
+            {
+                if (LooseCache::Entry* e = LootInteract::g_players[0].loose.Find(shelf.id, GetTickCount()))
+                    e->missed = 0;
+                heights(p, i);
+                ++calls;
+            }
+            CHECK(calls == pair + 1 && p == kRayPairs[pair][0] && i == kRayPairs[pair][1], "pair %d takes it in call %d", pair, calls);
+            bool later = false;
+            while (g_looseRing.Pop(line))
+                later = later || (line.id == shelf.id && line.laterTaken && line.reason == kReasonSightBlocked && line.rays == pair);
+            CHECK(later == (pair == 2), "pair %d: a line if a line was written before", pair);
+        }
+        // Not without the proven sites, and not any more after an overlap: also not in the call it happens in.
+        g_raysInstalled.store(0);
+        fresh(2.0f, 0.0f, 0.0f);
+        for (int n = 0; n < 3; ++n)
+            CHECK(heights(p, i) && p == 0.25f, "sites not written");
+        g_raysInstalled.store(1);
+        fresh(2.0f, 0.0f, 0.0f);
+        heights(p, i);
+        const auto overlap = [&](GateItem& item) {
+            if (item.id != shelf.id || g_overlapSeen.load() != 0)
+                return;
+            CHECK(r.rig.data->rayPlayer == 0.05f && r.rig.data->boxSize > 7.0f, "set for this item");
+            std::thread([&] {
+                g_gates.between = nullptr;
+                const std::vector<GateItem*> items = g_gates.items;
+                const std::vector<GateStep> steps = g_gates.steps;
+                g_gates.items.clear();
+                LootMagnetWrapper(g_gateRecord, 0);
+                g_gates.items = items;
+                g_gates.steps = steps;
+            }).join();
+            CHECK(r.rig.data->rayPlayer == 0.25f && r.rig.data->rayItem == 0.25f && r.rig.data->boxSize == 7.0f, "a second call: the game's own values at once");
+        };
+        g_gates.between = overlap;
+        r.Call(true, false);
+        CHECK(g_overlapSeen.load() == 1, "overlap seen");
+        for (int n = 0; n < 3; ++n)
+            CHECK(!heights(p, i) && p == 0.25f, "and for good");
+        g_overlapSeen.store(0);
+        // The magnet faults right after hook A: heights, box and guard go back.
+        fresh(2.0f, 0.0f, 0.0f);
+        heights(p, i);
+        LootInteract::g_players[0].lastExtTick = GetTickCount() - 1000;
+        bool wereSet = false;
+        g_gates.between = [&](GateItem&) {
+            wereSet = r.rig.data->rayPlayer == 0.05f && r.rig.data->boxSize > 7.0f && r.rig.data->watched == 1 &&
+                r.rig.data->wholeOnly[0] == static_cast<long>(GetCurrentThreadId());
+        };
+        g_trampoline = &OneItemMagnet;
+        CHECK(CallHandlesFault(g_gateRecord) && wereSet && r.Idle(), "a fault in the magnet: every value is the game's own again");
+        g_trampoline = &GateMagnet;
+        g_passOwner = 0;
+        g_gates.between = nullptr;
+    }
+
     // ---- the interact key and the option (CONTRACTS.md 8.4) ----
 
     void TestInput(const LootPlan::Plan& plan)
@@ -9862,13 +10358,6 @@ namespace
             g_seenBy.clear();
         }
     };
-
-    LootFilter::ItemFilter ListOf(std::uint32_t id)
-    {
-        LootFilter::ItemFilter list;
-        CHECK(LootFilter::Build(list, &id, 1, 1), "list");
-        return list;
-    }
 
     // Loose items, through the wrapper, the stubs and the hooks.
     void TestTwoPlayersLoose(const LootPlan::Plan& plan)
@@ -10537,6 +11026,9 @@ int main(int argc, char** argv)
     TestCollectGate();
     TestDropCapOrder();
     TestLooseTries(plan);
+    TestLooseFilter(plan);
+    TestStacks(plan);
+    TestShelfRays(plan);
     TestInput(plan);
     TestTwoPlayersLoose(plan);
     TestTwoPlayersPass();
