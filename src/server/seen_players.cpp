@@ -1,7 +1,6 @@
 #include "server/seen_players.h"
 
 #include "server/server_files.h"
-#include "server/server_policy.h"
 
 #include <algorithm>
 #include <utility>
@@ -32,34 +31,37 @@ namespace LootServer
                 std::all_of(root.Find("players")->items.begin(), root.Find("players")->items.end(), IsPlayer);
         }
 
-        struct Online
-        {
-            std::string key;
-            Sighting sighting;
-            int slot;
-        };
-
-        // Everybody with a call in the last kOnlineMs, each account once, with the newest slot.
-        std::vector<Online> ReadOnline(std::uint32_t nowMs)
-        {
-            std::vector<Online> online;
-            for (int slot = 1; slot <= kSlots; ++slot)
-            {
-                Sighting sighting;
-                // A call of this moment may be a little newer than nowMs.
-                if (!ReadSighting(slot, sighting) || static_cast<std::int32_t>(nowMs - sighting.tickMs) >= static_cast<std::int32_t>(SeenPlayers::kOnlineMs))
-                    continue;
-                const auto same = std::find_if(online.begin(), online.end(),
-                    [&](const Online& other) { return other.sighting.account == sighting.account; });
-                if (same == online.end())
-                    online.push_back({ FormatKey(sighting.account), sighting, slot });
-                else if (static_cast<std::int32_t>(sighting.tickMs - same->sighting.tickMs) > 0)
-                    *same = { same->key, sighting, slot };
-            }
-            return online;
-        }
-
         std::string SlotName(int slot) { return "player#" + std::to_string(slot); }
+    }
+
+    SeenPlayers::SeenPlayers(std::wstring path) : m_path(std::move(path))
+    {
+        Sighting sighting;
+        for (int number = 1; number <= kSlots; ++number)
+            if (ReadSighting(number, sighting))
+                m_slots[number - 1].calls = sighting.calls;
+    }
+
+    // Everybody with a call in the last kOnlineMs, each account once, with the newest slot.
+    std::vector<SeenPlayers::Online> SeenPlayers::ReadOnline(std::uint32_t nowMs)
+    {
+        std::vector<Online> online;
+        for (int number = 1; number <= kSlots; ++number)
+        {
+            Slot& slot = m_slots[number - 1];
+            Sighting sighting;
+            if (ReadSighting(number, sighting) && sighting.calls != slot.calls)
+                slot = { sighting.account, sighting.calls, nowMs, sighting.rights, true };
+            slot.online = slot.online && nowMs - slot.changedMs < kOnlineMs;
+            if (!slot.online)
+                continue;
+            const auto same = std::find_if(online.begin(), online.end(), [&](const Online& other) { return other.slot->account == slot.account; });
+            if (same == online.end())
+                online.push_back({ FormatKey(slot.account), number, &slot });
+            else if (nowMs - slot.changedMs < nowMs - same->slot->changedMs)
+                *same = { same->key, number, &slot };
+        }
+        return online;
     }
 
     bool SeenPlayers::Load(std::vector<std::string>& lines)
@@ -108,14 +110,14 @@ namespace LootServer
             if (is != was)
             {
                 player.Set("online", Json::Bool(is));
-                lines.push_back(SlotName(is ? found->slot : oldSlot) + (is ? " is on the server" : " has left"));
+                lines.push_back(SlotName(is ? found->number : oldSlot) + (is ? " is on the server" : " has left"));
                 changed = true;
             }
             if (!is)
                 continue;
-            const int rights = found->sighting.rights & 0x3F;
-            changed = changed || oldSlot != found->slot || static_cast<int>(player.Find("rights")->Number()) != rights;
-            player.Set("slot", Json::Number(found->slot));
+            const int rights = found->slot->rights & 0x3F;
+            changed = changed || oldSlot != found->number || static_cast<int>(player.Find("rights")->Number()) != rights;
+            player.Set("slot", Json::Number(found->number));
             player.Set("rights", Json::Number(rights));
             m_dirty = m_dirty || player.Find("last")->text != now;
             player.Set("last", Json::Text(now));
@@ -133,13 +135,13 @@ namespace LootServer
             Value player;
             player.type = Json::kObject;
             player.Set("key", Json::Text(fresh.key));
-            player.Set("slot", Json::Number(fresh.slot));
-            player.Set("rights", Json::Number(fresh.sighting.rights & 0x3F));
+            player.Set("slot", Json::Number(fresh.number));
+            player.Set("rights", Json::Number(fresh.slot->rights & 0x3F));
             player.Set("first", Json::Text(now));
             player.Set("last", Json::Text(now));
             player.Set("online", Json::Bool(true));
             list.items.push_back(std::move(player));
-            lines.push_back(SlotName(fresh.slot) + " is on the server for the first time");
+            lines.push_back(SlotName(fresh.number) + " is on the server for the first time");
             changed = true;
         }
         return changed;

@@ -21,7 +21,7 @@ namespace LootServer
     struct Sighting
     {
         std::uint64_t account = 0;
-        std::uint32_t tickMs = 0;
+        std::uint32_t calls = 0;                     // changes with every call of this slot
         std::uint8_t rights = 0;
     };
     bool ReadSighting(int slot, Sighting& out);      // worker thread; slot 1 to 64; false: nobody yet

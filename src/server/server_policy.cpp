@@ -27,7 +27,7 @@ namespace LootServer
         {
             std::atomic<std::uint32_t> sequence{ 0 };
             std::atomic<std::uint64_t> account{ 0 };
-            std::atomic<std::uint32_t> tick{ 0 }, rights{ 0 };
+            std::atomic<std::uint32_t> rights{ 0 };
         };
 
         std::atomic<const ServerRules*> g_rules{ nullptr };
@@ -65,15 +65,14 @@ namespace LootServer
             return key != 0 ? key : 1;
         }
 
-        void NoteSeen(const LootCore::MagnetCall& call, const PlayerInfo& info)
+        void NoteSeen(const PlayerInfo& info)
         {
-            SeenSlot& slot = g_seen[call.playerId - 1];
+            SeenSlot& slot = g_seen[info.id - 1];
             std::uint32_t sequence = slot.sequence.load(std::memory_order_relaxed);
             if ((sequence & 1) != 0 || !slot.sequence.compare_exchange_strong(sequence, sequence + 1, std::memory_order_acquire))
                 return;
             std::atomic_thread_fence(std::memory_order_release);
             slot.account.store(info.account, std::memory_order_relaxed);
-            slot.tick.store(call.nowMs, std::memory_order_relaxed);
             slot.rights.store(info.rights, std::memory_order_relaxed);
             slot.sequence.store(sequence + 2, std::memory_order_release);
         }
@@ -87,7 +86,7 @@ namespace LootServer
             return LootCore::kVanilla;
         if (info.id != call.playerId || info.handle == 0 || (info.handle & 0x3F) + 1 != call.playerId || info.account == 0)
             return LootCore::kVanilla;
-        NoteSeen(call, info);
+        NoteSeen(info);
         const ServerRules* rules = g_rules.load(std::memory_order_acquire);
         if (rules == nullptr || !rules->enabled)
             return LootCore::kVanilla;
@@ -122,7 +121,7 @@ namespace LootServer
             if ((before & 1) == 0)
             {
                 out.account = slot.account.load(std::memory_order_relaxed);
-                out.tickMs = slot.tick.load(std::memory_order_relaxed);
+                out.calls = before;
                 out.rights = static_cast<std::uint8_t>(slot.rights.load(std::memory_order_relaxed));
                 std::atomic_thread_fence(std::memory_order_acquire);
                 if (slot.sequence.load(std::memory_order_relaxed) == before)
