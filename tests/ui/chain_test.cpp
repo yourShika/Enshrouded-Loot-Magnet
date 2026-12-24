@@ -413,7 +413,7 @@ namespace
     void TestDestroyed(const std::vector<LayerEntry>& layers, const std::string& order)
     {
         std::printf("destroyed device, %s\n", order.c_str());
-        const auto noRecords = [] { return g_devices.empty() && g_swapchains.empty() && g_queueFamilies.empty(); };
+        const auto noRecords = [] { return g_devices.empty() && g_swapchains.empty() && g_queues.empty(); };
         CreateChain(layers);
         CreateSwapchain(CreateInfo(44, 0), 0xA00);
         Other::g_draws = true;
@@ -449,6 +449,35 @@ namespace
         PressMenuKey(VK_ESCAPE);
         DestroySwapchain();
         DestroyDevice();
+    }
+
+    // The loader writes the device's key into a queue only after the call has come back up to it. A layer in
+    // between that asks for a queue of its own may never do it. So the first word of a queue says nothing
+    // about its device, and the memory is gone with the device.
+    void TestForeignQueue()
+    {
+        std::printf("a queue without the key of its device\n");
+        void* const page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        CreateChain({ kLoot, kOther });
+        void* const usual = Driver::g_queue;
+        Driver::g_queue = new (page) Dispatchable{ reinterpret_cast<void*>(0x01CDC0DE) };
+        void* queue = nullptr;
+        reinterpret_cast<PFN_vkGetDeviceQueue>(g_top(Driver::g_device, "vkGetDeviceQueue"))(Driver::g_device, 2, 0, &queue);
+        VkDeviceQueueInfo2 info{};
+        info.queueFamilyIndex = 3;
+        void* other = nullptr;
+        Driver::g_queue = static_cast<Dispatchable*>(page) + 1;
+        Driver::g_queue->key = nullptr;
+        reinterpret_cast<PFN_vkGetDeviceQueue2>(g_top(Driver::g_device, "vkGetDeviceQueue2"))(Driver::g_device, &info, &other);
+        Check(queue == page && other == Driver::g_queue && g_queues.size() == 3, "three queues are known");
+        Driver::g_queue = static_cast<Dispatchable*>(usual);
+        DestroyDevice();
+        VirtualFree(page, 0, MEM_RELEASE);
+        if (!Check(g_queues.empty(), "no queue outlives its device (" + std::to_string(g_queues.size()) + " left)"))
+            return;                                         // the next vkDestroyDevice would read the freed page
+        CreateChain({ kLoot, kOther });
+        DestroyDevice();
+        Check(g_queues.empty(), "nor the next device");
     }
 
     // What the layer hands to the mod, with callbacks of the test in the place of the mod's.
@@ -520,6 +549,7 @@ int main()
     TestOrder({ kOther, kLoot }, "game > other > loot > driver", false);
     TestDestroyed({ kLoot, kOther }, "game > loot > other > driver");
     TestDestroyed({ kOther, kLoot }, "game > other > loot > driver");
+    TestForeignQueue();
     if (g_mod.stop != nullptr)
         g_mod.stop();
     TestHandover();

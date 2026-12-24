@@ -176,10 +176,18 @@ namespace
         SwapchainCreateInfo info;
     };
 
+    // The device is kept, not read from the queue: a layer above may never have written the key into it,
+    // and its memory goes with the device.
+    struct KnownQueue
+    {
+        void* device;
+        std::uint32_t family;
+    };
+
     std::mutex g_mutex;
     std::unordered_map<void*, InstanceData> g_instances;
     std::unordered_map<void*, DeviceData> g_devices;
-    std::unordered_map<void*, std::uint32_t> g_queueFamilies;
+    std::unordered_map<void*, KnownQueue> g_queues;
     std::vector<KnownSwapchain> g_swapchains;
 
     std::uint32_t g_recordVersion = 0;           // ++ when g_devices or g_swapchains change
@@ -403,8 +411,8 @@ namespace
             g_devices.erase(DispatchKey(device));
             for (auto it = g_swapchains.begin(); it != g_swapchains.end();)
                 it = it->device == device ? g_swapchains.erase(it) : it + 1;
-            for (auto it = g_queueFamilies.begin(); it != g_queueFamilies.end();)
-                it = DispatchKey(it->first) == DispatchKey(device) ? g_queueFamilies.erase(it) : std::next(it);
+            for (auto it = g_queues.begin(); it != g_queues.end();)
+                it = it->second.device == device ? g_queues.erase(it) : std::next(it);
             ++g_recordVersion;
         }
         if (notify != nullptr)
@@ -428,7 +436,7 @@ namespace
         if (queue != nullptr && *queue != nullptr)
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_queueFamilies[*queue] = family;
+            g_queues[*queue] = { device, family };
         }
     }
 
@@ -447,7 +455,7 @@ namespace
         if (queue != nullptr && *queue != nullptr && queueInfo != nullptr)
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_queueFamilies[*queue] = reinterpret_cast<const VkDeviceQueueInfo2*>(queueInfo)->queueFamilyIndex;
+            g_queues[*queue] = { device, reinterpret_cast<const VkDeviceQueueInfo2*>(queueInfo)->queueFamilyIndex };
         }
     }
 
@@ -538,9 +546,9 @@ namespace
                 next = data->nextQueuePresent;
                 device = data->device;
             }
-            auto found = g_queueFamilies.find(queue);
-            if (found != g_queueFamilies.end())
-                family = found->second;
+            auto found = g_queues.find(queue);
+            if (found != g_queues.end())
+                family = found->second.family;
             onPresent = g_onPresent;
         }
         if (next == nullptr)
