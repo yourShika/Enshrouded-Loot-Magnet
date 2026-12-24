@@ -1,0 +1,168 @@
+# Das Menü des Loot-Mods
+
+Stand: Version 2.0.0, in Arbeit. Das Menü ist gebaut und ohne Spiel getestet.
+**Der Test im laufenden Spiel steht noch aus.**
+
+Seit Version 2.0.0 zeichnet der Loot-Mod sein Menü selbst. Enshrouded Minimap Plus wird
+dafür nicht mehr gebraucht. Beide Mods laufen auch zusammen.
+
+## Öffnen und schließen
+
+**F9** öffnet das Menü, **F9** oder **Esc** schließt es. Es öffnet sich nur, wenn
+
+- das Spiel im Vordergrund ist,
+- kein Mauszeiger zu sehen ist (also nicht im Inventar, auf der Karte oder im Spielmenü),
+- dein Spieler geladen ist.
+
+Es schließt sich von selbst, wenn du das Fenster wechselst oder ein Fenster des Spiels
+mit Mauszeiger öffnest. Laufen und Umsehen geht auch bei offenem Menü.
+
+## Tasten
+
+| Taste | Wirkung |
+|---|---|
+| Pfeil hoch / runter, Num 8 / Num 2 | Zeile auswählen |
+| Leertaste, Num 5 | Seite „Schalter“: ein oder aus |
+| Enter, Num 5 | Seite „Ausschlüsse“: Gegenstand ausschließen oder wieder erlauben |
+| Pfeil rechts / links | Seite „Ausschlüsse“: alle Gegenstände mit diesem Namen ausschließen / erlauben |
+| Entf | Seite „Ausschlüsse“: Gegenstand wieder erlauben |
+| Bild auf / Bild ab | Seite „Ausschlüsse“: blättern |
+| Tab | zwischen „Schalter“ und „Ausschlüsse“ wechseln |
+| A–Z, 0–9, Leertaste | Text im Suchfeld der Seite „Ausschlüsse“ |
+| Rücktaste | letztes Zeichen im Suchfeld löschen |
+| F9, Esc | schließen |
+
+Solange das Menü offen ist, bekommt das Spiel diese Tasten nicht. Alle anderen
+Tasten gehen weiter an das Spiel, auch F7 und F10 der Minimap sowie Plus und Minus. Nur auf
+der Seite „Ausschlüsse“ gehören auch die Buchstaben und Ziffern dem Menü, dort kannst du
+also nicht mit WASD laufen.
+
+Ist das Menü zu, nimmt der Mod nur die Menü-Taste an sich, und auch die nur, wenn sich das
+Menü gerade öffnen lässt. In Fenstern des Spiels mit Mauszeiger bekommt das Spiel sie.
+
+Die Tasten 1 bis 4 schalten nichts mehr direkt um. Umlaute lassen sich im Suchfeld nicht
+eingeben, gefunden werden sie trotzdem (siehe unten).
+
+## Seite „Ausschlüsse“
+
+Was hier steht, sammelt der Mod nicht mehr von selbst ein. Mit **E** kannst du es immer
+aufheben, und es wird nie etwas gelöscht.
+
+- **Suchen:** Tippe einen Teil des Namens. Es zählen der deutsche, der englische und der
+  interne Name sowie die Nummer. Mehrere Wörter dürfen in beliebiger Reihenfolge stehen. Für
+  „Bücher“ geht `bucher` und `buecher`. Enter schließt den gewählten Gegenstand aus.
+- **Zuletzt gesehen:** Gegenstände, die der Mod zuletzt gesehen hat. Dieser Teil ändert sich
+  nicht, solange das Menü offen ist.
+- **Ausgeschlossen:** deine Liste. Darüber steht, wie viele Gegenstände darin sind und wie
+  viele Funde der Mod seit dem Spielstart ihretwegen liegen gelassen hat.
+- **Liste zurücksetzen:** erlaubt wieder alles. Enter fragt nach, ein zweites Enter innerhalb
+  von 5 Sekunden führt es aus.
+
+Mehrere Gegenstände können gleich heißen. Dann steht der interne Name daneben. Enter gilt nur
+für den gewählten Gegenstand, Pfeil rechts für alle mit diesem Namen.
+
+Gut zu wissen:
+
+- Liegt in einer Leiche oder Truhe ein ausgeschlossener Gegenstand, bleibt sie ganz liegen.
+- Was beim Ausschließen schon zu dir fliegt, kommt noch an.
+- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie gewohnt, auch
+  Ausgeschlossenes.
+- Solange die Liste nicht leer ist, bleibt der Hinweis „E halten“ sichtbar.
+
+### Die Datei `loot_exclusions.json`
+
+```json
+{
+  "schema": 1,
+  "revision": 7,
+  "items": [
+    { "id": "0x12345678", "name": "Notiz", "added": "2026-12-24T12:10:00Z" }
+  ]
+}
+```
+
+Es zählt nur `id`. `name` ist eine Notiz, die Sprache des Spiels spielt also keine Rolle.
+Höchstens 1024 Einträge sind möglich. Nummern, die der Mod nicht kennt, bleiben stehen und
+heißen im Menü „Unbekannter Gegenstand 0x…“. Änderungen von außen, etwa durch den Launcher,
+gelten nach etwa einer Sekunde.
+
+- **Beschädigt:** Der Mod nimmt die letzte gute Kopie (`loot_exclusions.json.bak`) und hebt
+  die beschädigte Datei als `.bad` auf. Ist auch die Kopie unbrauchbar, sammelt er **nichts**
+  mehr von selbst, bis du im Menü eine neue Liste anlegst oder die Datei reparierst. Eine
+  Datei über 1 MB gilt auch als beschädigt.
+- **Leeren:** Nimm dafür „Liste zurücksetzen“. Löschst du nur die Datei, kommt die Liste aus
+  der Kopie zurück.
+- **Kein Speicherplatz:** Die Änderung gilt trotzdem. Der Mod versucht alle 10 Sekunden, sie
+  zu speichern. Gelingt das nicht, ist sie nach dem Spielende weg.
+- **Neuere Version:** Eine Liste von einer neueren Version wird benutzt, aber nicht geändert.
+
+### Die Namen: `item_catalog.json`
+
+Die Namen liest der Mod im Hintergrund aus deinen eigenen Spieldateien und merkt sie sich in
+`item_catalog.json`. Nach einem Update des Spiels liest er sie neu. Du kannst die Datei
+jederzeit löschen. Lassen sich die Namen nicht lesen, zeigt das Menü Nummern. Deine Liste
+gilt dann genauso.
+
+## Einstellungen: `loot_menu.json`
+
+Die Datei liegt neben den anderen Einstellungen des Loot-Mods und wird beim ersten Start
+angelegt. Änderungen gelten nach etwa einer Sekunde, ohne Neustart.
+
+```json
+{
+  "schema": 1,
+  "menu_key": "F9",
+  "position": "left-center",
+  "migrated_from": "default"
+}
+```
+
+- **`menu_key`**: `F2` bis `F11`, `F13` bis `F24`, `Insert`, `Delete`, `Home`, `End`,
+  `PageUp`, `PageDown` oder `Backspace`. `F1`, `F12` und Num `*` sind nicht erlaubt.
+  `F7` und `F10` gehen, gehören aber auch der Minimap; im Log steht dann ein Hinweis.
+  `Delete`, `PageUp`, `PageDown` und `Backspace` haben auf der Seite „Ausschlüsse“ schon eine
+  Aufgabe. Ist eine davon deine Menü-Taste, schließt dort nur **Esc** das Menü.
+- **`position`**: `left-center` (Standard), `left-top`, `left-bottom`, `center` oder
+  `right-center`.
+
+Ist die Datei beschädigt, gilt für diese Sitzung F9. Die Datei bleibt, wie sie ist. Wenn
+du sie löschst, wird sie beim nächsten Start neu angelegt.
+
+## Umstieg von Version 1
+
+Gibt es noch keine `loot_menu.json`, übernimmt der Mod einmal die alte Menü-Taste
+(`loot_menu_key`) aus `shroudtopia.json`. Diese alte Datei wird nur gelesen. Danach zählt
+nur noch `loot_menu.json`.
+
+Läuft noch eine alte Minimap Plus, die selbst ein Loot-Menü auf F9 hat, erkennt der Mod
+das beim ersten Tastendruck. Er zeigt „Bitte Minimap Plus aktualisieren“ und nimmt für
+diese Sitzung **F8**. Bei diesem ersten Druck können beide Menüs aufgehen.
+
+## Wenn das Menü nicht erscheint
+
+Im Log des Mods steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overlay`.
+
+- **Fehler beim Zeichnen:** Das Menü schließt sich und gibt die Tasten zurück. Das Spiel
+  läuft weiter, das Sammeln auch. Nach einem Wechsel der Auflösung, des Fenstermodus oder
+  nach einem Neustart versucht der Mod es wieder.
+- **Bildausgabe:** Gezeichnet wird bei normaler Ausgabe (SDR) und bei HDR10, bei anderen
+  HDR-Arten nicht. Dann öffnet sich das Menü auch nicht.
+- **Zeichnen ganz abschalten:** Umgebungsvariable `DISABLE_YOURSHIKA_LOOT_OVERLAY_LAYER=1`.
+  Die Schalter stehen dann weiter in `loot_settings.json`.
+
+## Für Entwickler
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\ui-tests.ps1
+```
+
+Das braucht Visual Studio 2022 und für die Probedaten node ab 22.15. Es baut die Layer-DLL
+und alle Tests der Menü-Seite und führt sie aus, ohne Spiel und ohne Grafikkarte.
+`tests/ui/two_layers_gpu.cpp` wird dabei nur übersetzt. Das Programm prüft
+zwei echte Layer auf einer echten Grafikkarte und wird von Hand gestartet; wie, steht am
+Anfang der Datei.
+
+Mit `-Only catalog -GameDir <Ordner von enshrouded.exe>` liest der Test auch die echten
+Spieldateien (nur lesend) und vergleicht die entpackten Blöcke mit denen von node. `-Names
+<names.pkl>` vergleicht zusätzlich alle Namen mit der Datenanalyse. Die Ergebnisse liegen in
+`build\tests-ui` und gehören nicht ins Repository, weil sie Spieltexte enthalten.
