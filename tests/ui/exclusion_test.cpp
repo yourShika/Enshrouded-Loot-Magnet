@@ -135,7 +135,7 @@ namespace
         Check(list.Items()[0].id == 0xACB994B8 && list.Items()[0].name == "Alpha", "the order of the file stays");
 
         std::string other = kTwo;                        // another language: only the memo differs
-        other.replace(other.find("Alpha"), 5, "Lockpick");
+        other.replace(other.find("Alpha"), 5, "Other");
         Prepare(other.c_str());
         const ItemFilter english = FilterOf(Open());
         Check(std::equal(german.ids, german.ids + german.count, english.ids) && german.count == english.count, "another language: the same filter");

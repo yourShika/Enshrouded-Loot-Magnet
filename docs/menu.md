@@ -150,8 +150,9 @@ Im Log des Mods steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overla
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ui-tests.ps1
 ```
 
-Das braucht Visual Studio 2022 und für die Probedaten node ab 22.15. Es baut die Layer-DLL und alle Tests der Menü-Seite und führt sie aus, ohne Spiel und ohne
-Grafikkarte. `tests/ui/two_layers_gpu.cpp` wird dabei nur übersetzt. Das Programm prüft
+Das braucht Visual Studio 2022 und für die Probedaten node ab 22.15. Es baut die Layer-DLL
+und alle Tests der Menü-Seite und führt sie aus, ohne Spiel und ohne Grafikkarte.
+`tests/ui/two_layers_gpu.cpp` wird dabei nur übersetzt. Das Programm prüft
 zwei echte Layer auf einer echten Grafikkarte und wird von Hand gestartet; wie, steht am
 Anfang der Datei.
 
