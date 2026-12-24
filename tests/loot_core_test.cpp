@@ -2233,8 +2233,7 @@ namespace
         LootInteract::Tracked t{};
         t.id = 42;
         t.kind = kind;
-        t.firstSeenMs = now;
-        t.lastSeenMs = now;
+        t.firstSeenMs = t.limitMs = t.lastLookMs = t.lastSeenMs = now;
         return t;
     }
 
@@ -2292,34 +2291,111 @@ namespace
         using namespace LootInteract;
         const std::uint32_t P = 7;
         StepConfig cfg;
-        cfg.corpseDelayMs = 1000;
+        cfg.extraDelayMs = 1000;
         const std::uint32_t now = 100000;
         const auto nothing = [](std::uint32_t, Observation&) {};
 
-        // An ordinary body: delay, accept, 500 ms and 3 confirmed passes, one loot event. +0x2E never
+        // An ordinary body, ready at the first look: 3 passes, accept, 500 ms and 3 confirmed passes, one loot event. +0x2E never
         // changes (the game does not set it after our event) and nothing follows.
         for (Kind kind : { kKindCorpse, kKindCreature })
         {
             Tracked t = NewTracked(kind, now);
             Observation o = ReadyOffer(10);
-            for (std::uint32_t ms = 0; ms < 1000; ms += 100)
-                CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "a body waits corpse_delay_s");
-            Action a = Step(t, o, now + 1000, P, cfg);
-            CHECK(a.type == kActAccept && a.id == 10, "accept after the delay");
+            for (std::uint32_t ms = 0; ms < 200; ms += 100)
+                CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "two passes are not enough");
+            Action a = Step(t, o, now + 200, P, cfg);
+            CHECK(a.type == kActAccept && a.id == 10 && t.info.firstReady == 1, "accept in the third pass: extra_corpse_delay_s doesn't count here");
             GameAccepts(o, P);
-            for (std::uint32_t ms = 1100; ms < 1500; ms += 100)
+            for (std::uint32_t ms = 300; ms < 700; ms += 100)
                 CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "the loot event waits 500 ms after the accept");
-            a = Step(t, o, now + 1500, P, cfg);
-            CHECK(a.type == kActLoot && a.id == 10 && t.info.end == kEndLootSent, "one loot event with the accepted id, 1.5 s after first sight");
-            const Counts n = RunSteps(t, o, now, 1600, 60000, P, cfg, 0, nothing);
+            o.lock = kLockYes;
+            a = Step(t, o, now + 700, P, cfg);
+            CHECK(a.type == kActLoot && a.id == 10 && t.info.end == kEndLootSent, "one loot event with the accepted id, 0.7 s after first sight");
+            CHECK(t.info.at[kAtReady] == 1 && t.info.at[kAtAccept] == 201 && t.info.at[kAtConfirm] == 301 && t.info.at[kAtRoll] == 701 &&
+                    t.info.at[kAtLoot] == 701, "the times after the first look");
+            const Counts n = RunSteps(t, o, now, 800, 60000, P, cfg, 0, nothing);
             CHECK(n.accepts == 0 && n.loots == 0 && t.accepts == 1 && t.loots == 1 && t.phase == kPhaseDone, "nothing more for a minute");
+        }
+        // Seen before it was ready: then extra_corpse_delay_s counts, from the first ready look on.
+        for (std::uint32_t delay : { 0u, 150u, 1000u, 5000u })
+        {
+            StepConfig late = cfg;
+            late.extraDelayMs = delay;
+            Tracked t = NewTracked(kKindCreature, now);
+            Observation o = ReadyOffer(10);
+            o.setupDone = false;
+            std::uint32_t acceptedAt = 0;
+            for (std::uint32_t ms = 0; ms < 9000 && acceptedAt == 0; ms += 50)
+            {
+                o.setupDone = ms >= 1000 && ms != 1100; // not ready again for one look: the wait goes on, the passes start again
+                if (Step(t, o, now + ms, P, late).type == kActAccept)
+                    acceptedAt = ms;
+            }
+            CHECK(acceptedAt == (std::max)(1250u, 1000 + delay) && t.info.firstReady == 0 && t.info.at[kAtReady] == 1001,
+                "extra delay %u: accept at %u ms", delay, acceptedAt);
+        }
+        // fast_second_phase: the loot event follows the proof of the roll. Without the proof, or
+        // without the setting, it takes 500 ms. With a list it needs the proof, for 2 s at most.
+        for (int fast = 0; fast < 2; ++fast)
+            for (int list = 0; list < 2; ++list)
+                for (std::uint32_t rollAt : { 150u, 350u, 620u, 1500u, 5000u })
+                {
+                    StepConfig c = cfg;
+                    c.fastSecondPhase = fast != 0;
+                    c.needRoll = list != 0;
+                    Tracked t = NewTracked(kKindCreature, now);
+                    Observation o = ReadyOffer(10);
+                    std::uint32_t lootAt = 0;
+                    for (std::uint32_t ms = 0; ms < 9000; ms += 50) // accept at 100, confirmed at 150
+                    {
+                        o.lock = ms >= rollAt ? kLockYes : kLockNo;
+                        const Action a = Step(t, o, now + ms, P, c);
+                        if (a.type == kActAccept)
+                            GameAccepts(o, P);
+                        lootAt = a.type == kActLoot ? ms : lootAt;
+                    }
+                    const std::uint32_t proof = (rollAt + 49) / 50 * 50;
+                    const std::uint32_t want = fast != 0 && proof < 600 ? proof : list == 0 ? 600 : rollAt > 2000 ? 0 : (std::max)(600u, proof);
+                    CHECK(lootAt == want && t.phase == kPhaseDone && t.info.end == (want != 0 ? kEndLootSent : kEndNotRolled),
+                        "fast %d, list %d, roll at %u: loot event at %u, not %u", fast, list, rollAt, lootAt, want);
+                }
+        // The player leaves and comes back.
+        {
+            Tracked t = NewTracked(kKindCorpse, now);
+            Observation o = ReadyOffer(10);
+            StepConfig late = cfg;
+            o.setupDone = false;
+            Step(t, o, now, P, late);
+            o.setupDone = true;
+            CHECK(Step(t, o, now + 100, P, late).type == kActNone && !Return(t, now + 100, false), "ready since 100 ms, the wait is 1 s");
+            CHECK(!Return(t, now + 20000, true) && t.passes == 0 && t.limitMs == now + 20000, "back after 20 s");
+            CHECK(Step(t, o, now + 20000, P, late).type == kActNone && Step(t, o, now + 20016, P, late).type == kActNone &&
+                    Step(t, o, now + 20033, P, late).type == kActAccept, "only the three looks start again, not the wait");
+            // Never confirmed: 3 accepts, then given up until he has left once more.
+            std::uint32_t at = now + 20033;
+            int accepts = 1;
+            for (; t.phase != kPhaseDone; at += 50)
+            {
+                Return(t, at, false);
+                accepts += Step(t, o, at, P, late).type == kActAccept ? 1 : 0;
+            }
+            CHECK(accepts == 3 && GaveUp(t) && t.info.end == kEndNotAccepted, "given up after 3 accepts");
+            for (std::uint32_t end = at + 60000; at < end; at += 50)
+            {
+                REQUIRE(!Return(t, at, false) && Step(t, o, at, P, late).type == kActNone, "nothing while he stays");
+            }
+            CHECK(Return(t, at + kAwayMs + 50, true) && t.phase == kPhaseOffer && t.accepts == 0, "away and back: another attempt");
+            t.phase = kPhaseDone;
+            t.loots = 1;
+            t.info.end = kEndLootSent;
+            CHECK(!GaveUp(t) && !Return(t, at + 5000, true) && t.phase == kPhaseDone, "a body that got its loot event stays done");
         }
         // Delay 0: still 3 ready passes before the accept and 3 confirmed ones before the loot event,
         // however much time lies between them.
         for (std::uint32_t gap : { 100u, 200u, 1000u })
         {
             StepConfig fast = cfg;
-            fast.corpseDelayMs = 0;
+            fast.extraDelayMs = 0;
             Tracked t = NewTracked(kKindCorpse, now);
             Observation o = ReadyOffer(10);
             CHECK(Step(t, o, now, P, fast).type == kActNone && Step(t, o, now + gap, P, fast).type == kActNone, "two passes are not enough");
@@ -2375,7 +2451,7 @@ namespace
                 // After the accept.
                 o = ReadyOffer(5);
                 t = NewTracked(kKindCreature, now);
-                CHECK(RunSteps(t, o, now, 0, 1000, P, cfg, 1, nothing).accepts == 1, "accepted");
+                CHECK(RunSteps(t, o, now, 0, 400, P, cfg, 1, nothing).accepts == 1, "accepted");
                 rule.breakIt(o);
                 n = RunSteps(t, o, now, 1100, 10000, P, cfg, 0, nothing);
                 CHECK(n.accepts == 0 && n.loots == 0, "%s after the accept: no loot event", rule.what);
@@ -2419,7 +2495,7 @@ namespace
                 Tracked t = NewTracked(kind, now);
                 Observation o = ReadyOffer(3);
                 o.lock = kLockYes;
-                RunSteps(t, o, now, 0, kind == kKindChest ? 400 : 1000, P, cfg, variant < 3 ? 0 : 1, nothing);
+                RunSteps(t, o, now, 0, 400, P, cfg, variant < 3 ? 0 : 1, nothing);
                 CHECK(t.accepts == 1 && t.loots == 0, "control: one accept (%d)", variant);
                 if (variant % 3 == 0)
                     GameAccepts(o, P + 1); // another player the magnet has not seen
@@ -2459,7 +2535,7 @@ namespace
                 t = NewTracked(when == 2 ? kKindChest : kKindCorpse, now);
                 o = ReadyOffer(6);
                 o.lock = kLockYes;
-                const std::uint32_t at = when == 0 ? 300u : when == 1 ? 1200u : 400u;
+                const std::uint32_t at = when == 0 ? 100u : 400u;
                 n = RunSteps(t, o, now, 0, 20000, P, cfg, 1, [&](std::uint32_t ms, Observation& x) { x.foreignOwner = ms == at; });
                 CHECK(n.accepts == (when == 0 ? 0 : 1) && n.loots == 0 && t.info.end == kEndOtherPlayer, "a guest for one pass (%d): left alone",
                     when);
@@ -4579,7 +4655,9 @@ namespace
         std::map<std::uint32_t, std::uint32_t> bag; // item id -> count
         std::uint32_t bagRoom = 0xFFFFFFFF;         // how many single items still fit
         std::uint32_t now = 0, lastPass = 0, tick = 1000;
-        int passes = 0;
+        int passes = 0; // with the area queries
+        int ticks = 0;
+        std::vector<std::uint32_t> acceptTimes;
         int transformReads = 0;
     };
     FakeWorld g_world;
@@ -4717,6 +4795,7 @@ namespace
         if (g_world.failAccept)
             return nullptr;
         g_world.storage.emplace_back(std::size_t{ 0x18 }, static_cast<std::uint8_t>(0xCD));
+        g_world.acceptTimes.push_back(g_world.now);
         g_world.acceptEvents.push_back(g_world.storage.back().data());
         return g_world.storage.back().data();
     }
@@ -4898,13 +4977,19 @@ namespace
         std::memcpy(call.position, g_playerAt, sizeof(call.position));
         return call;
     }
-    void RunPass(std::uint32_t now, std::uint32_t tick)
+    std::uint64_t g_fakeClockUs = 0;
+    // One pass with the area queries. due: the one that the wrapper would run in this call.
+    void RunPass(std::uint32_t now, std::uint32_t tick, bool due = false)
     {
         const LootCore::MagnetCall call = PassCall(now, tick);
         LootCore::PlayerPolicy policy;
         g_localIdentity.store(PackIdentity(call.world, kPlayer));
-        if (LootIdentity::ClientPolicy(call, policy) == LootCore::kCollect)
-            LootInteract::InteractPass(call, policy, *LootInteract::FindPlayer(kPlayer, policy.sessionKey, now));
+        if (LootIdentity::ClientPolicy(call, policy) != LootCore::kCollect)
+            return;
+        g_fakeClockUs = now * 1000ull;
+        LootInteract::g_clockUs = [] { return g_fakeClockUs; };
+        LootInteract::PlayerState& player = *LootInteract::FindPlayer(kPlayer, policy.sessionKey, now);
+        due ? LootInteract::RunPasses(call, policy, player) : LootInteract::InteractPass(call, policy, player);
     }
     void RunCheck(std::uint32_t now, std::uint32_t tick) { LootInteract::CheckResults(PassCall(now, tick), Me()); }
 
@@ -4916,6 +5001,7 @@ namespace
             std::printf("FAIL tests: the fake game hangs (%d accepts, %d loot events)\n", g_world.accepts, g_world.loots);
             std::exit(1);
         }
+        ++g_world.ticks;
         g_world.now += g_world.tick % 3 == 0 ? 16 : 17;
         for (std::size_t i = 0; i < g_world.entities.size();)
         {
@@ -4933,13 +5019,16 @@ namespace
         }
         ProcessLoots(kPlayer);
         ProcessRolls();
-        if (g_world.now - g_world.lastPass >= LootInteract::kPassIntervalMs)
+        const bool area = g_world.now - g_world.lastPass >= LootInteract::kPassIntervalMs;
+        if (area)
         {
             g_world.lastPass = g_world.now;
             ++g_world.passes;
+        }
+        {
             const std::size_t before = g_world.acceptEvents.size() + g_world.lootEvents.size();
             if (g_uiOpen.load() == 0) // the wrapper's own check
-                RunPass(g_world.now, g_world.tick);
+                RunPass(g_world.now, g_world.tick, true);
             REQUIRE(g_world.acceptEvents.size() + g_world.lootEvents.size() - before <= LootInteract::kEventsPerPass,
                 "at most 2 events per pass");
         }
@@ -5169,8 +5258,8 @@ namespace
         CHECK(std::find(g_world.queried.begin(), g_world.queried.end(), kHashInventorySetup) == g_world.queried.end(), "never InventorySetup");
         {
             const auto lockQueries = std::count(g_world.queried.begin(), g_world.queried.end(), LootPlan::kHashRandomLootLock);
-            CHECK(lockQueries > 0 && lockQueries <= 12 && g_world.queries == 3 * g_world.passes + lockQueries,
-                "the lock query only runs around an event (%d in %d passes)", static_cast<int>(lockQueries), g_world.passes);
+            CHECK(lockQueries > 0 && lockQueries <= 90 && g_world.queries == 3 * g_world.passes + lockQueries,
+                "the lock query only runs between the accept and the loot event (%d in 300 s, %d passes)", static_cast<int>(lockQueries), g_world.passes);
         }
 
         // Accept events carry time, player, target, offer id; a plant is accepted in the first pass.
@@ -5225,7 +5314,7 @@ namespace
             const int queries = g_world.queries;
             RunPass(g_world.now, 0);
             RunPass(g_world.now, 0);
-            CHECK(g_world.queries == queries + 6, "without a game tick every call is a pass");
+            CHECK(g_world.queries == queries + 8, "without a game tick every call is a pass, here with the question for the lock");
             g_frame.worldTracking = true;
             g_corpseDelayMs.store(1000);
         }
@@ -5617,13 +5706,21 @@ namespace
                 e.transform[0] -= 100 * kMetre;
                 Play(40000);
             }
+            if (how == 7) // nothing had happened to it, it was only given up: the next visit tries again
+            {
+                CHECK(g_world.accepts == 2 && g_world.loots == 1 && Bag(411) == 5, "given up, then looted once (%d accepts, %d loot events)",
+                    g_world.accepts, g_world.loots);
+                CHECK(TakeLines().size() == 3, "one line per visit that ended");
+                continue;
+            }
             CHECK(g_world.accepts == (how == 5 ? 0 : 1) && g_world.loots == 0 && Bag(411) == 0,
                 "left to the player, case %d: %d accepts, %d loot events", how, g_world.accepts, g_world.loots);
             const std::size_t lines = TakeLines().size();
             CHECK(lines == (how >= 3 && how <= 5 ? 1u : 2u), "case %d: no lines after the end (%d)", how, static_cast<int>(lines));
         }
 
-        // At most 3 accepts for one body over all visits.
+        // Accepts that are never confirmed: at most 3 in a row, over short visits too. Then only another
+        // visit brings more. They are always 3 s apart, and in the end there is one loot event.
         for (std::uint32_t stay : { 250u, 3500u, 7000u })
         {
             e = Creature(kCreatureName, 311, 2);
@@ -5638,17 +5735,24 @@ namespace
                 Play(12000);
                 e.transform[0] -= 100 * kMetre;
             }
-            CHECK(g_world.accepts == (stay == 250 ? 1 : 3), "visits of %u ms: %d accepts", stay, g_world.accepts);
+            CHECK(g_world.accepts <= (stay == 250 ? 1 : 6 * (static_cast<int>(stay) / 3000 + 1)), "visits of %u ms: %d accepts", stay, g_world.accepts);
             Play(40000);
+            const int given = g_world.accepts;
+            Play(60000);
+            CHECK(g_world.accepts == given, "nothing more while he stays");
             const auto lines = TakeLines();
             CHECK(!lines.empty() && lines.back().info.end == kEndNotAccepted && lines.back().accepts == 3 && lines.back().loots == 0,
                 "visits of %u ms: the last line counts the accepts of all visits", stay);
+            for (const AttemptLine& line : lines)
+                CHECK(line.accepts <= 3 && line.loots == 0, "never more than 3 in one attempt (%u)", line.accepts);
+            for (std::size_t i = 1; i < g_world.acceptTimes.size(); ++i)
+                CHECK(g_world.acceptTimes[i] - g_world.acceptTimes[i - 1] >= kCorpseAcceptGapMs, "3 s between two accepts");
             g_world.ignoreAccepts = false;
             e.transform[0] += 100 * kMetre;
             Play(12000);
             e.transform[0] -= 100 * kMetre;
             Play(40000);
-            expect("declined 3 times", 3, 0);
+            expect("declined, then another visit", given + 1, 1);
         }
         // Declined once, accepted after coming back.
         e = Creature(kCreatureName, 311, 2);
@@ -5954,16 +6058,16 @@ namespace
             SetRightsRecord(g_passRecord, rights == -2 ? nullptr : g_rightsInfos);
             g_fns.rights = rights == -1 ? nullptr : &FakeRights;
             g_rights.value = rights >= 0 ? static_cast<std::uint8_t>(rights) : 0xFF;
-            const std::uint32_t blocked = g_counters.rightsBlocked.load(), clock = Me().passClock;
+            const std::uint32_t blocked = g_counters.rightsBlocked.load(), clock = Me().PassClock();
             const std::uint32_t hits = g_counters.corpseHit.load();
             const int reads = g_rights.reads;
             Play(40000);
             expect("rights", enough ? 6 : 0, enough ? 6 : 0);
-            CHECK(g_rightsSeen.load() == (rights < 0 ? kRightsUnknown : kRightsKnown | rights) && g_rights.reads - reads <= g_world.passes,
-                "rights %d: read at most once per pass, seen 0x%X", rights, g_rightsSeen.load());
+            CHECK(g_rightsSeen.load() == (rights < 0 ? kRightsUnknown : kRightsKnown | rights) && g_rights.reads - reads <= g_world.ticks,
+                "rights %d: read at most once per game tick, seen 0x%X", rights, g_rightsSeen.load());
             if (!enough)
             {
-                CHECK(g_world.queries == 3 * g_world.passes && Me().passClock - clock >= 39000 && g_handled.BodyCount() == 0 &&
+                CHECK(g_world.queries == 3 * g_world.passes && Me().PassClock() - clock >= 39000 && g_handled.BodyCount() == 0 &&
                         g_handled.ChestCount() == 0 && g_counters.corpseHit.load() > hits && TakeLines().empty(),
                     "rights %d: the passes go on, nothing is recorded or used up", rights);
                 CHECK(g_counters.rightsBlocked.load() - blocked >= static_cast<std::uint32_t>(g_world.passes) - 2 &&
@@ -5992,8 +6096,9 @@ namespace
                 g_rights.value = 0x0E;
                 while (accepted != 0 && g_world.accepts == 0)
                     GameTick();
+                // Bodies are looked at in every game tick, chests in the passes with the queries.
                 for (const std::uint32_t end = g_world.now + 10000; g_world.now < end; GameTick())
-                    g_rights.value = g_world.passes % 3 == 2 ? 0 : 0x0E;
+                    g_rights.value = (kind < 4 ? g_world.ticks : g_world.passes) % 3 == 2 ? 0 : 0x0E;
                 expect("no rights in every third pass", accepted, 0);
             }
 
@@ -6022,7 +6127,9 @@ namespace
                     Play(12000);
                     all[kind].transform[0] -= 100 * kMetre;
                     Play(40000);
-                    CHECK(g_world.accepts == 1 && g_world.loots <= 1 && g_world.lootsOf[all[kind].id % 8000] == g_world.loots,
+                    // Given up without the rights: the next visit tries again, and then it gets its one loot event.
+                    const bool again = ms > 30000 && kind >= 1 && kind <= 3;
+                    CHECK(g_world.accepts == (again ? 2 : 1) && g_world.loots == 1 && g_world.lootsOf[all[kind].id % 8000] == g_world.loots,
                         "kind %d, %u ms, next visit: %d accepts, %d loot events", kind, ms, g_world.accepts, g_world.loots);
                 }
 
@@ -6412,7 +6519,7 @@ namespace
                 const bool ends = kind == 0 && away >= 10000;
                 e = kind == 2 ? Creature(kCreatureName, SceneId(7, 1, 40), 2) : corpse(kind == 0 ? SceneId(7, 1, 33) : 33u);
                 StartWorld({ &e });
-                Play(300);
+                GameTick(); // seen, not accepted yet
                 Pause(away);
                 while (g_world.accepts == 0)
                     GameTick();
@@ -8343,9 +8450,18 @@ namespace
             l.info.seen = kSeenOffer | kSeenInventory | kSeenPickupKnown | kSeenDead | kSeenLockOk;
             l.info.lock = kLockYes;
             l.info.end = kEndLootSent;
-            char text[700];
-            const std::string want = std::string("chest ") + kRandomChestName +
-                " id=1234 world=2 pos=1000.5/0.0/-300.0 via=inventory | end=loot_sent accepts=1 loots=1 | offer sent=5 accepted=5 now=6 "
+            l.info.player = 1;
+            l.info.firstReady = 1;
+            l.info.at[kAtReady] = 1;
+            l.info.at[kAtAccept] = 49;
+            l.info.at[kAtConfirm] = 65;
+            l.info.at[kAtRoll] = 113;
+            l.info.at[kAtLoot] = 565;
+            l.info.queueMs = 33;
+            char text[1000];
+            const std::string want = std::string("attempt kind=chest tmpl=") + kRandomChestName +
+                " id=0x000004D2 player=1 enter=0 ready=0 accept=48 confirm=64 roll=112 loot=564 result=2564 first_ready=1 queue=33 budget=0 "
+                "slots=2/1 end=looted_partly | world=2 pos=1000.5/0.0/-300.0 via=inventory | end=loot_sent accepts=1 loots=1 | offer sent=5 accepted=5 now=6 "
                 "2D=1 2E=0 present=1 | inventory=1 pickup_known=1 pickup_item=0 setup=0 dead=1 unlocked=1 random_loot_lock=yes | bypass=0 "
                 "ticks=100/131/138 | result=some_moved ms=2000 slots=12,0,0,0,0,0,0,3 -> 0,0,0,0,0,0,0,1";
             CHECK(want == FormatAttempt(l, text, sizeof(text)), "'%s'", text);
@@ -8359,13 +8475,35 @@ namespace
                 l.tmpl = i;
                 FormatAttempt(l, text, sizeof(text));
                 const std::string out = text;
-                if (out.find(LootTables::kTemplates[i].name) == std::string::npos || out.size() > 690 || out.find(" -> 4294967295,") == std::string::npos)
+                if (out.find(LootTables::kTemplates[i].name) == std::string::npos || out.size() > 990 || out.find(" -> 4294967295,") == std::string::npos)
                     CHECK(false, "line for %s: %zu bytes", LootTables::kTemplates[i].name, out.size());
             }
             l.tmpl = 0xFFFF;
             l.kind = l.result = l.info.source = l.info.lock = l.info.end = 0xFF;
             FormatAttempt(l, text, sizeof(text));
-            CHECK(std::strncmp(text, "corpse ? id=4294967295", 22) == 0, "unknown values are safe");
+            CHECK(std::strncmp(text, "attempt kind=corpse tmpl=? id=0xFFFFFFFF", 40) == 0, "unknown values are safe");
+            // What the end of the line says, for each result of a loot event and for the others.
+            const char* const ends[kResCount] = { "loot_sent", "looted", "looted", "looted_partly", "not_taken", "loot_sent", "loot_sent", "loot_sent" };
+            l = AttemptLine{};
+            l.kind = kKindCreature;
+            const auto endOf = [&] {
+                const std::string out = FormatAttempt(l, text, sizeof(text));
+                const std::size_t at = out.find(" slots=-/- end=") + 15;
+                return out.substr(at, out.find(' ', at) - at);
+            };
+            for (int r = 0; r < kResCount; ++r)
+            {
+                l.result = static_cast<std::uint8_t>(r);
+                l.info.end = kEndLootSent;
+                CHECK(endOf() == ends[r], "result %d: '%s'", r, text);
+            }
+            l.result = kResNone;
+            for (int r : { kEndTimeout, kEndNotAccepted, kEndExcluded, kEndNotRolled })
+            {
+                l.info.end = static_cast<std::uint8_t>(r);
+                CHECK(endOf() == (r == kEndExcluded ? "excluded" : r == kEndNotRolled ? "no_random_loot_lock" : "gave_up"), "end %d: '%s'", r, text);
+            }
+            CHECK(std::strstr(text, "enter=0 ready=- accept=- confirm=- roll=- loot=- result=- first_ready=0") != nullptr, "unknown times");
         }
     }
 
@@ -10548,6 +10686,7 @@ namespace
                     if (g_policy(call, policy) != LootCore::kCollect)
                         continue;
                     PlayerState* state = FindPlayer(player, policy.sessionKey, g_world.now);
+                    g_fakeClockUs = g_world.now * 1000ull;
                     InteractPass(call, policy, *state);
                     const std::size_t sent = g_world.acceptEvents.size() + g_world.lootEvents.size();
                     events[player - kA] += static_cast<int>(sent);
@@ -10586,7 +10725,7 @@ namespace
             const LootFilter::ItemFilter list = ListOf(401);
             const std::uint32_t skipped = g_skippedSources.load();
             played(newBody(3), [&](Wish& a, Wish& b) { a.policy.filter = &list; b.decision = LootCore::kVanilla; });
-            CHECK(events[0] == 0 && g_skippedSources.load() == skipped + 1 && body.offer[0x18] == 0 && StateOf(kA)->tracked.LiveCount(StateOf(kA)->passClock) == 1,
+            CHECK(events[0] == 0 && g_skippedSources.load() == skipped + 1 && body.offer[0x18] == 0 && StateOf(kA)->tracked.LiveCount(StateOf(kA)->PassClock()) == 1,
                 "on A's list: no event at all, counted once");
             const std::vector<AttemptLine> lines = TakeLines();
             CHECK(lines.size() == 1 && lines[0].info.end == kEndExcluded, "and the log says why");

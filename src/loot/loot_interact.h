@@ -106,7 +106,7 @@ namespace LootInteract
         kEndOfferChanged,  // somebody else's accept (the player's own E too), or a new offer
         kEndOtherPlayer,
         kEndTimeout,       // never ready in time (bodies: 30 s of passes)
-        kEndNotRolled,     // random chest without a RandomLootLock
+        kEndNotRolled,     // no RandomLootLock: random chest, or a body and the player has a list
         kEndDisabled,      // chest disabled or locked after the accept
         kEndOfferGone,
         kEndHandled,       // the record says an event was already tried
@@ -124,6 +124,9 @@ namespace LootInteract
         kSeenPickupKnown = 64
     };
 
+    // When something happened to a target, in ms after it came into reach.
+    enum AttemptTime : int { kAtReady = 0, kAtAccept, kAtConfirm, kAtRoll, kAtLoot, kAttemptTimes };
+
     // What the log says about one entity (plain data, part of Tracked).
     struct AttemptInfo
     {
@@ -139,13 +142,19 @@ namespace LootInteract
         std::uint8_t lock;         // LockState
         std::uint8_t end;          // EndReason
         std::uint8_t bypassByte;   // [event+0x78] as sent: always 0
-        std::uint8_t pad;
+        std::uint8_t player;       // number of the player's entry, from 1
+        std::uint8_t firstReady;   // it was ready at the first look
+        std::uint32_t at[kAttemptTimes]; // ms + 1, 0 = not yet
+        std::uint32_t queueMs;     // waited for other targets of this player
+        std::uint32_t budgetMs;    // waited because the events of the game ticks were used up
     };
 
     struct Tracked
     {
         std::uint32_t id;
         std::uint32_t firstSeenMs;
+        std::uint32_t limitMs;         // bodies: start of the 30 s
+        std::uint32_t lastLookMs;      // bodies: when it was last in reach
         std::uint32_t lastSeenMs;
         std::uint32_t lastActionMs;
         std::uint32_t confirmedMs;     // first pass that saw our accept confirmed
@@ -158,6 +167,7 @@ namespace LootInteract
         std::uint8_t loots;
         std::uint8_t passes;           // passes in a row that met the rule (saturates); starts again at each phase
         std::uint8_t confirmed;        // confirmedMs is set
+        std::uint8_t wait;             // could act at the last look, but no event was left (WaitFor)
         std::int64_t place[3];         // where it was first in reach
         AttemptInfo info;
     };
@@ -170,28 +180,40 @@ namespace LootInteract
         std::uint32_t id = 0; // accept: offer id to send; loot: accepted id
     };
 
+    enum WaitFor : std::uint8_t { kWaitNone = 0, kWaitQueue = 1, kWaitBudget = 2 };
+
     struct StepConfig
     {
-        std::uint32_t corpseDelayMs = 1000;
+        std::uint32_t extraDelayMs = 0; // bodies that were seen before they were ready
+        bool fastSecondPhase = false;  // bodies: loot event as soon as the roll is proven
+        bool needRoll = false;         // bodies: no loot event without the proof (the player has a list)
         bool fixedLoot = false;        // chests: kFlagFixedLoot
     };
 
     // Timing (docs/loot-menu.md 2.2.2-2.4, 9.10). All of it runs on the pass clock: each pass adds
-    // the real time since the last one, but at most kMaxPassStepMs. So a wait needs real time and
-    // server passes, and a pause or an open menu cannot use it up.
+    // the real time since the last one (g_clockUs), but at most kMaxPassStepMs. So a wait needs real
+    // time and server passes, and a pause or an open menu cannot use it up.
+    // An ordinary body that is ready at the first look is accepted in the third game tick.
     constexpr std::uint32_t kMaxPassStepMs = 200;
     constexpr std::uint8_t kMinPasses = 3;             // in a row, before the accept and again before the loot event
     constexpr std::uint32_t kPhase2DelayMs = 500;      // loot >= 500 ms after accept
     constexpr std::uint32_t kAcceptTimeoutMs = 2000;   // plants, chests: accept not confirmed -> done
-    constexpr std::uint32_t kRollWaitMs = 2000;        // chests: loot event at most this long after the confirmation
+    constexpr std::uint32_t kRollWaitMs = 2000;        // proof of the roll at most this long after the confirmation
     constexpr std::uint32_t kCorpseAcceptGapMs = 3000; // corpse accept retries >= 3 s apart
     constexpr std::uint32_t kCorpseMaxAccepts = 3;
     constexpr std::uint32_t kCorpseTotalMs = 30000;
     constexpr std::uint32_t kUnseenExpireMs = 10000;
+    constexpr std::uint32_t kAwayMs = 300;             // bodies: this long out of reach = the player left
 
     // One decision for one tracked entity, at most one action. A loot event is returned at most
     // once per Tracked and always ends it. now = pass clock.
     Action Step(Tracked& t, const Observation& o, std::uint32_t now, std::uint32_t playerId, const StepConfig& config);
+    // Before Step, for a body in reach. missed = it was not looked at in the pass before this one:
+    // the ready passes start again, but no wait does. After kAwayMs, the 30 s start again too, and
+    // an attempt that was given up gets another one. True: so it did.
+    bool Return(Tracked& t, std::uint32_t now, bool missed);
+    // Given up without a loot event (kEndTimeout, kEndNotAccepted): not handled, only left for now.
+    bool GaveUp(const Tracked& t);
 
     // 256-slot tracked-entity table (linear probing, 10 s unseen expiry on the pass clock).
     class TrackedTable
@@ -207,6 +229,7 @@ namespace LootInteract
         Tracked* Touch(std::uint32_t id, Kind kind, std::uint16_t tmpl, std::uint32_t now, DropFn onDrop = nullptr);
         // The game confirmed that this entity is gone (or reason). Another template under its id stays.
         void Forget(std::uint32_t id, std::uint16_t tmpl, DropFn onDrop = nullptr, EndReason reason = kEndGone);
+        Tracked& At(std::uint32_t slot) { return m_slots[slot]; }
         // Drops expired entries of a few slots per call.
         void Sweep(std::uint32_t now, DropFn onDrop);
         std::uint32_t LiveCount(std::uint32_t now) const;
@@ -256,7 +279,7 @@ namespace LootInteract
             std::uint32_t sentId;  // of the last accept
             std::uint16_t tmpl;
             std::uint8_t accepts;
-            std::uint8_t done : 1;   // no more events. 0 = accepted, and left before it ended
+            std::uint8_t done : 1;   // no more events. 0 = accepted, and left before it ended (accepts > 0) or given up
             std::uint8_t loaded : 1; // 0 = a placed corpse that was not there when we last looked
         };
         struct Chest
@@ -284,6 +307,8 @@ namespace LootInteract
         // event, which is allowed once (plants too). Chests: one accept, then one loot event.
         Claim ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId, std::uint64_t session);
         void EndBody(std::uint32_t id, std::uint16_t tmpl, std::uint64_t session); // it gets no more events, if it is his
+        // His accepts led to nothing: they don't count any more. It stays his.
+        void ReleaseBody(std::uint32_t id, std::uint16_t tmpl, std::uint64_t session);
         Claim ClaimChest(std::uint32_t id, std::uint16_t tmpl, const std::int64_t* pos, bool loot);
 
         // What lives under an id now, for Sweep. kGone = nothing, or another template. If it is
@@ -363,7 +388,7 @@ namespace LootInteract
         std::uint32_t before[LootPlan::kSlotCount], after[LootPlan::kSlotCount]; // counts
         AttemptInfo info;
     };
-    // "enemy_corpses <template> id=.. ..." without a prefix; returns out.
+    // "attempt kind=corpse tmpl=.. ..." without a prefix; returns out.
     const char* FormatAttempt(const AttemptLine& line, char* out, std::size_t size);
 
     // Written by the pass owner, read by the worker. Full: the line is counted as lost.
@@ -463,11 +488,13 @@ namespace LootInteract
         std::uint32_t lastExtTick = 0;     // the last extended call: real time and game tick
         std::uint32_t lastExtGameTick = 0;
         bool itemsWait = false;            // it held items back (LootRuntime::kTakeWaitMs)
-        std::uint32_t lastPassTick = 0;
+        std::uint32_t lastPassTick = 0; // of the last pass with area queries
         std::uint32_t passSeq = 0;      // passes in this world, 0 = none yet
-        std::uint32_t passClock = 0;
-        std::uint32_t lastPassMs = 0;   // real time and game tick of the last one
+        std::uint64_t passClockUs = 0;
+        std::uint64_t lastPassUs = 0;   // g_clockUs and game tick of the last one
         std::uint32_t lastGameTick = 0;
+        std::uint32_t bodies = 0;       // in reach at the last look, and not finished
+        std::uint32_t PassClock() const { return static_cast<std::uint32_t>(passClockUs / 1000); }
         std::uint32_t chestTurn = 0;    // the first chest in the box whose place is kept in the next pass
         LootRuntime::LooseCache loose;
         TrackedTable tracked;
@@ -488,7 +515,15 @@ namespace LootInteract
     // pass in the same tick does nothing). The policy is asked again right before each event.
     // Never throws. A fault switches the pass off; one in the RandomLootLock query only row 4.
     // Without kPassRights it sends nothing, but still keeps the records up to date.
-    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player);
+    // area = with the queries around the player. Without them, only the bodies of the last look are
+    // looked at again, by id. Every target is looked at, also when no event is left. Then those that
+    // can act get the events: the nearest first, on a tie the one that was ready first. The last
+    // event of a pass is kept for a loot event that is due.
+    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player, bool area = true);
+    // Which pass this call gets: with queries every kPassIntervalMs, in between only if a body waits.
+    void RunPasses(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player);
+    using ClockFn = std::uint64_t (*)();
+    extern ClockFn g_clockUs; // QueryPerformanceCounter in microseconds; the tests have their own
     // After the pass. Guarded; a fault only stops these checks.
     void CheckResults(const LootCore::MagnetCall& call, PlayerState& player);
 

@@ -1436,12 +1436,10 @@ namespace
                 if (extended)
                     player->itemsWait = held;
                 if (g_passEnabled.load(std::memory_order_relaxed) != 0 && g_passLatchedOff.load(std::memory_order_relaxed) == 0 &&
-                    (policy.rows & (kRowGroundBit | kRowCorpsesBit | kRowChestsBit)) != 0 &&
-                    call.nowMs - player->lastPassTick >= LootInteract::kPassIntervalMs && LootInteract::EventsLeft(call.gameTick) != 0)
+                    (policy.rows & (kRowGroundBit | kRowCorpsesBit | kRowChestsBit)) != 0)
                 {
-                    player->lastPassTick = call.nowMs;
                     const std::uint64_t passStart = timing ? QpcNow() : 0;
-                    LootInteract::InteractPass(call, policy, *player);
+                    LootInteract::RunPasses(call, policy, *player);
                     if (timing)
                         AddTiming(kTimePass, QpcNow() - passStart);
                 }

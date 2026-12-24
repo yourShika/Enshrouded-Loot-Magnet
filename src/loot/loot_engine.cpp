@@ -459,9 +459,8 @@ namespace LootEngine
             {
                 if (!g.attemptLimit.Allow(line))
                     continue;
-                char text[700];
-                Logf("%s | %s", LootInteract::AttemptLimit::IsAttempt(line) ? "attempt" : "no event",
-                    LootInteract::FormatAttempt(line, text, sizeof(text)));
+                char text[1000];
+                Log(LootInteract::FormatAttempt(line, text, sizeof(text)));
             }
             const std::uint32_t full = LootInteract::g_recordsFull.load(std::memory_order_relaxed) & ~g.recordsFullLogged;
             g.recordsFullLogged |= full;
