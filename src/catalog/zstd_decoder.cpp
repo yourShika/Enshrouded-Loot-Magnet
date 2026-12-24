@@ -340,7 +340,9 @@ namespace LootCatalog
                 const std::uint8_t *head = nullptr, *field = nullptr;
                 if (!in.Take(5, head) || Little(head, 4) != 0xFD2FB528)
                     return false;
-                const std::uint8_t descriptor = head[4];
+                // Not a uint8_t: for `descriptor & 3` below the compiler then took one of two instructions at
+                // random, and the DLL was not the same every time.
+                const std::uint32_t descriptor = head[4];
                 const bool singleSegment = (descriptor & 0x20) != 0;
                 if ((descriptor & 0x08) != 0 || (!singleSegment && !in.Take(1, field)))   // reserved bit; window size
                     return false;
