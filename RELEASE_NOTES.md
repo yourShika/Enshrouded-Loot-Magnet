@@ -4,7 +4,7 @@ The loot mod now stands alone, has an exclusion list and empties corpses without
 with [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also with the
 Enshrouded Modloader.
 
-**Not tested in the game yet.** The offline tests pass; everything below still needs a session in the game.
+**Not tested in a world yet.** The offline tests pass, and the game starts with it up to the main menu; everything below still needs a session in the game.
 
 ## What is new
 
@@ -18,7 +18,7 @@ Enshrouded Modloader.
 - **No half stacks.** A loose stack that does not fit completely stays on the ground, also with a menu open
   or every switch off. Before, the rest of it could be lost. Holding E still takes what fits.
 - **Loose items on shelves** (`shelf_rays`, off, trial): more tries to see an item behind an edge.
-- **Reasons in the log.** One line per corpse, chest and plant with all times, and one line per loose item
+- **Reasons in the log.** One line per corpse and chest with all times, and one line per loose item
   that was left, with the reason.
 - **Better with friends.** Mined drops are left when another player is within 15 m. While you hold E, loose
   items follow only the game's own rules.

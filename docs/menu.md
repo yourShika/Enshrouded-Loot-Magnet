@@ -1,7 +1,16 @@
 # Das Menü des Loot-Mods
 
-Stand: Version 2.0.0. Das Menü ist gebaut und ohne Spiel getestet.
-**Der Test im laufenden Spiel steht noch aus.**
+Diese Seite beschreibt Version 2.0.0. Wie weit sie im Spiel ausprobiert ist, steht oben in der
+[README](../README.de.md).
+
+<p align="center">
+  <img src="images/menu-switches.png" width="62%" alt="Das Menü, Seite Schalter: vier Zeilen für Boden, selbst Abgebautes, Gegner und Truhen, alle eingeschaltet">
+</p>
+<p align="center">
+  <img src="images/menu-exclusions.png" width="49%" alt="Das Menü, Seite Ausschlüsse: zuletzt gesehene und drei ausgeschlossene Gegenstände">
+  <img src="images/menu-search.png" width="49%" alt="Das Menü, Seite Ausschlüsse: die Suche nach kupfer mit 20 Treffern">
+</p>
+<p align="center"><sub>Vom Mod selbst gezeichnet, außerhalb des Spiels.</sub></p>
 
 Seit Version 2.0.0 zeichnet der Loot-Mod sein Menü selbst. Enshrouded Minimap Plus wird
 dafür nicht mehr gebraucht. Beide Mods laufen auch zusammen.

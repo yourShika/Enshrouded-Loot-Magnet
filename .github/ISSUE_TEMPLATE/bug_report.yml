@@ -1,0 +1,101 @@
+name: Bug report
+description: Something in Enshrouded Loot Magnet doesn't work as it should. German is fine too.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Check [Troubleshooting](https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/troubleshooting.md), the [limits](https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/limits.md) and the open issues first.
+        Du kannst auch auf Deutsch schreiben.
+  - type: input
+    id: version
+    attributes:
+      label: Version of the mod
+      placeholder: 2.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: loader
+    attributes:
+      label: Loader
+      options:
+        - Enshrouded Modloader
+        - Shroudtopia
+        - Another one, or not sure
+    validations:
+      required: true
+  - type: input
+    id: loader-version
+    attributes:
+      label: Version of the loader
+      placeholder: Enshrouded Modloader 0.9.0, Shroudtopia 0.1.1
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Enshrouded build number
+      description: "The number after `build=` in the `[Loot] status` line of the log."
+      placeholder: "27410447"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How you play
+      options:
+        - Single player
+        - I host the world
+        - I am a guest in someone else's world
+        - On a dedicated server, without the server package
+        - On a dedicated server with the server package
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: What it's about
+      multiple: true
+      options:
+        - Everything from the ground
+        - Only what you mined
+        - Enemies
+        - Chests and containers
+        - Exclusion list
+        - The menu
+        - Lost items
+        - Crash or stutter
+        - Installing or updating
+        - Server package
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Turn on ...
+        2. Walk to ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Other mods
+      description: Names and versions of the other mods that were on, if any.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: |
+        The `[Loot]` lines around the problem, and the `[Loot] status` and `[Loot] armed` lines from the start; [where the log is](https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/troubleshooting.md#the-log).
+        **Remove personal data first**, above all your Windows user name in paths (`C:\Users\...`), and names of players and servers. Never post `seen_players.json` or the player keys of a server.
+      render: text

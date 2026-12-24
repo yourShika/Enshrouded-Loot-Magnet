@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/troubleshooting.md
+    about: What the menu messages mean, why a corpse stays full, and where the log is.

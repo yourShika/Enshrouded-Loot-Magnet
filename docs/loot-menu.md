@@ -3977,7 +3977,7 @@ function, and the log names it, for example `lookup at 0x9B93F0 is not the known
 A change behind the compared bytes of the long functions is not noticed on the client. The server part
 compares them in full.
 
-**Log.** `attempt ...` per corpse, chest and plant, `item ...` per loose item and reason. Then ` | ` and the
+**Log.** `attempt ...` per corpse and chest, `item ...` per loose item and reason. Then ` | ` and the
 old details. The engine knows no item names (`name=-`). What the game drops before our hook (near a base)
 can't be seen and has no line.
 
