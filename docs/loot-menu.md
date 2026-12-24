@@ -3918,8 +3918,10 @@ Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
 **Partial stacks.** The game's `canTake` accepts a stack when a part of it fits, takes the part and removes
 the item. A stub behind the check (at 0x2C5341) refuses that for players with rules
 (`protect_partial_stacks`). One item is taken per call and player, the next one after it has arrived,
-because the bag does not count items that are still flying. The rule needs a call that may collect
-(`kCollect`). With a menu open or every row off only the list applies, and the game takes a part.
+because the bag does not count items that are still flying. The rule holds in every call of our player
+while the key is not held, like the list: also with a menu or the map open and with every row off
+(`kFilterOnly`). With the key held, before our player is recognised and with the mod switched off, the
+game takes a part. The same goes for items that the game itself throws to the player (0x2D642A).
 
 **Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
 `shelf_rays` tries 0.05/0.05 and 0.6/0.1 m for an item that is only blocked by sight, at most 6 tries

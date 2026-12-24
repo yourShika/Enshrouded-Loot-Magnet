@@ -15,8 +15,8 @@ Enshrouded Modloader.
 - **Corpses at once.** A corpse that is ready when you reach it is opened in the third game tick (before:
   after 1 second). The nearest one goes first, and one that is not ready no longer holds up the others.
   In the offline simulation, 30 corpses at once took 0.9 s instead of 4.2 s.
-- **No half stacks.** A loose stack that does not fit completely stays on the ground. Before, the rest of it
-  could be lost.
+- **No half stacks.** A loose stack that does not fit completely stays on the ground, also with a menu open
+  or every switch off. Before, the rest of it could be lost. Holding E still takes what fits.
 - **Loose items on shelves** (`shelf_rays`, off, trial): more tries to see an item behind an edge.
 - **Reasons in the log.** One line per corpse, chest and plant with all times, and one line per loose item
   that was left, with the reason.

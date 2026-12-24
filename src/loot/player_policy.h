@@ -33,7 +33,8 @@ namespace LootCore
     enum Decision : std::uint8_t
     {
         kVanilla = 0,     // not ours, not proven, or no consent: exactly the game's own work
-        kFilterOnly = 1,  // proven, but no row may run now: only the exclusion list applies
+        kFilterOnly = 1,  // proven, but no row may run now: only the exclusion list and the whole-stack rule
+                          // (CONTRACTS.md 10.3) apply
         kCollect = 2,     // proven and allowed
     };
 

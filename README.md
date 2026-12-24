@@ -131,7 +131,7 @@ Values out of range are clamped, with one log line. Keys the mod doesn't know ar
 | `chest_radius_m` | `4.0` | 2 - 8 | Radius of row 4 |
 | `extra_corpse_delay_s` | `0.0` | 0 - 5 | Extra wait for enemies that die in front of you. Never for corpses that already lie there |
 | `filter_game_pickup` | `true` | | The exclusion list also stops the game's own automatic pickup |
-| `protect_partial_stacks` | `true` | | Leave a stack that does not fit completely, while the mod collects. Loose items then come one after the other |
+| `protect_partial_stacks` | `true` | | Leave a stack that does not fit completely, also with every switch off. Loose items then come one after the other |
 | `hide_hold_e_prompt` | `true` | | Hide the "hold E" prompt while row 1 is on and the exclusion list is empty |
 | `fast_second_phase` | `false` | | Trial: empty a corpse as soon as its loot is proven to be rolled, not after 0.5 s |
 | `shelf_rays` | `false` | | Trial: more tries to see items on shelves and behind edges |
@@ -170,9 +170,9 @@ Version 1.0.0 can still read this file. When it saves, it drops the keys it does
 - If you press E on the same corpse or chest, the mod may empty it first and the loot screen may close.
 - Stones and twigs close to a base are not picked up (the game skips them there). Thrown torches, taming
   bait, item stacks with their own inventory and live fish are left to the game.
-- The game takes a stack that fits only partly, and the rest can be lost. The mod prevents that while it
-  collects. The game's rule applies while a menu or the map is open, with every switch off, while you hold
-  E, and always to items that the game itself throws to you.
+- The game takes a stack that fits only partly, and the rest can be lost. The mod prevents that, also while
+  a menu or the map is open and with every switch off. The game's rule applies while you hold E, until the
+  mod has recognised your player after loading, and always to items that the game itself throws to you.
 - If the mod can't read the interact key (never seen), the list no longer holds for the game's own pickup
   until you restart the game. The menu then shows an error on the first two switches.
 - **Patches are written once, at game start, before the first world.** If the mod is activated later,
@@ -307,9 +307,10 @@ jeder Zip-Datei liegt eine Anleitung.
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an. Bis der Mod nach dem Laden deinen Spieler
   erkannt hat, sammelt das Spiel wie gewohnt, auch Ausgeschlossenes.
 - Hältst du E gedrückt, gelten für lose Gegenstände nur die Regeln des Spiels.
-- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, solange der Mod sammelt. Ist ein Menü
-  oder die Karte offen, sind alle Schalter aus oder hältst du E, nimmt das Spiel, was passt, und der Rest
-  kann verloren gehen. Dasselbe gilt immer für Dinge, die das Spiel selbst zu dir fliegen lässt.
+- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, auch bei offenem Menü oder offener Karte
+  und wenn alle Schalter aus sind. Hältst du E, nimmt das Spiel, was passt, und der Rest kann verloren
+  gehen. Dasselbe gilt, bis der Mod nach dem Laden deinen Spieler erkannt hat, und immer für Dinge, die
+  das Spiel selbst zu dir fliegen lässt.
 - Für eigene Server gibt es ein Zusatzpaket (Versuch): Es sammelt nur für Spieler, die der Verwalter auf
   deren Wunsch freigegeben hat.
 

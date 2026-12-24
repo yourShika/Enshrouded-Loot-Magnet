@@ -10769,6 +10769,45 @@ namespace
         // The key: what fits is taken, as in the game.
         const Outcome key = play(true, true, 0.3f, 16, 1);
         CHECK(key.inBag == 16 && key.lost == 24, "key held: the game's own rule (%d in the bag)", key.inBag);
+        // With a menu or the map open, and with every row off, the game picks up by itself: whole stacks, one per call.
+        for (const bool menu : { true, false })
+        {
+            g_uiOpen.store(menu ? 1 : 0);
+            g_effective.store(menu ? kRowDropsBit | kRowGroundBit : 0);
+            const char* const what = menu ? "menu or map open" : "every row off";
+            const int extended = g_gates.extendedCalls;
+            const Outcome o = play(true, false, 0.3f, kRoom, 3);
+            CHECK(o.lost == 0 && o.inBag == kStack && o.onGround == 2 * kStack, "%s: one stack in the bag, two on the ground, nothing lost (%d, %d, %d)",
+                what, o.inBag, o.onGround, o.lost);
+            const Outcome room = play(true, false, 0.3f, 3 * kStack, 3);
+            CHECK(room.lost == 0 && room.inBag == 3 * kStack, "%s: with room, all three come (%d)", what, room.inBag);
+            CHECK(g_gates.extendedCalls == extended, "%s: no call reaches farther", what);
+            const Outcome held = play(true, true, 0.3f, 16, 1);
+            CHECK(held.inBag == 16 && held.lost == 24, "%s, key held: the game's own rule (%d in the bag)", what, held.inBag);
+            const Outcome off = play(false, false, 0.3f, 16, 1);
+            CHECK(off.inBag == 16 && off.lost == 24, "%s, protect_partial_stacks off: the game's own rule (%d in the bag)", what, off.inBag);
+            // Switched off: nothing of the mod may show, whether the worker has said so yet or not.
+            for (const bool workerKnows : { false, true })
+            {
+                LootIdentity::g_active.store(false);
+                g_passThrough.store(workerKnows ? 1 : 0);
+                const Outcome gone = play(true, false, 0.3f, 16, 1);
+                CHECK(gone.inBag == 16 && gone.lost == 24, "%s, mod switched off: the game's own rule (%d in the bag)", what, gone.inBag);
+                const std::uint32_t heldBack = g_counters.heldBack.load();
+                static GateItem first, second;
+                first = r.Make(0.3f, kStone);
+                second = r.Make(0.3f, kStone);
+                g_gates.items = { &first, &second };
+                g_gates.room = -1;
+                r.NewWorld();
+                r.Tick(true);
+                CHECK(r.Taken() == 3 && g_counters.heldBack.load() == heldBack, "%s, mod switched off: two items in one call (0x%X)", what, r.Taken());
+                LootIdentity::g_active.store(true);
+                g_passThrough.store(0);
+            }
+        }
+        g_uiOpen.store(0);
+        g_effective.store(kRowDropsBit | kRowGroundBit);
         // After a fault nothing is extended any more, but a stack still comes whole or not at all.
         g_looseFaults.store(1);
         LootEngine::Pump(GetTickCount());
@@ -11490,10 +11529,10 @@ namespace
                 p.extraCorpseDelayMs == 250 && p.filter == &g_emptyList,
             "ours, with the published wishes");
         g_uiOpen.store(1);
-        CHECK(ask(p) == LootCore::kFilterOnly, "a window is open: only the list");
+        CHECK(ask(p) == LootCore::kFilterOnly, "a window is open: only the list and whole stacks");
         g_uiOpen.store(0);
         g_effective.store(0);
-        CHECK(ask(p) == LootCore::kFilterOnly && p.filter == &g_emptyList, "all rows off: only the list");
+        CHECK(ask(p) == LootCore::kFilterOnly && p.filter == &g_emptyList, "all rows off: only the list and whole stacks");
         LootIdentity::g_active.store(false);
         CHECK(ask(p) == LootCore::kVanilla, "the loader switched the mod off");
         LootIdentity::g_active.store(true);

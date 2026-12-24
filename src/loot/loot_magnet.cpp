@@ -93,7 +93,6 @@ namespace LootRuntime
             volatile LONG thread; // 0 = free
             LootCore::MagnetCall call;
             std::uint64_t sessionKey;
-            bool collect;         // kCollect, else only the list applies
             bool took, held;      // in this call: an item was taken, and one had to wait
         };
         Watch g_watches[LootPatch::kWatchSlots];
@@ -965,8 +964,9 @@ namespace
         data->boxSize = 7.0f;
     }
 
-    // The list and the whole-stack rule for the call that starts now. nullptr: the game's own work.
-    // The player's key decides alone, whatever his list says.
+    // The list and the whole-stack rule for the call that starts now, also with a menu open or every
+    // row off (kFilterOnly). nullptr: the game's own work. The player's key decides alone, whatever
+    // his list says.
     Watch* BeginWatch(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, LootCore::Decision decision,
         LootPatch::StubData* data)
     {
@@ -980,9 +980,8 @@ namespace
                 continue;
             watch.call = call;
             watch.sessionKey = policy.sessionKey;
-            watch.collect = decision == LootCore::kCollect;
             watch.took = watch.held = false;
-            if (watch.collect && g_protectStacks.load(std::memory_order_relaxed) != 0)
+            if (g_protectStacks.load(std::memory_order_relaxed) != 0)
                 InterlockedExchange(&data->wholeOnly[i], static_cast<LONG>(thread));
             InterlockedIncrement(&data->watched);
             return &watch;
@@ -1033,7 +1032,7 @@ namespace
     // One take at a time (kTakeWaitMs). False: this item waits, without any back-off.
     bool MayTakeNow(Watch& watch, std::uint32_t id, std::uint32_t now)
     {
-        if (!watch.collect || g_protectStacks.load(std::memory_order_relaxed) == 0)
+        if (g_protectStacks.load(std::memory_order_relaxed) == 0)
             return true;
         bool wait = watch.took;
         for (const LastTake& take : g_lastTakes)
