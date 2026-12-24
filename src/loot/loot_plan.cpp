@@ -145,6 +145,7 @@ namespace LootPlan
         constexpr std::uint32_t kRangeSize = 0x27;
         constexpr std::uint32_t kRangeSettingsDisp = 0x03;   // record+80h
         constexpr std::uint32_t kRangeFlagDisp = 0x0F;       // +5B8h
+        constexpr std::uint32_t kRangeKeyDisp = 0x18;        // record+2F8h
         constexpr std::uint32_t kRangeInputCall = 0x1E;      // E8 -> 0x47F890 "input 8 held"
 
         // 0x2F57B3, right before kPatCleanup: the magnet toggles PlayerState+34h bit 80h ("loose
@@ -451,9 +452,8 @@ namespace LootPlan
         // before the magnet call and the whole helper, and that both read the same fields and the
         // same input function as the magnet itself. nullptr = ok, else what differs.
         const char* CheckGateArgument(const ImageView& image, std::uint64_t magnetCall, std::uint64_t rangeSite,
-            std::uint64_t reachSite, std::uint64_t& helper)
+            std::uint64_t reachSite, Plan& plan)
         {
-            helper = 0;
             MinimapImage::BytePattern caller, body, range, reach;
             MinimapImage::ParsePattern(kPatGateCaller, caller);
             MinimapImage::ParsePattern(kPatGateHelper, body);
@@ -472,19 +472,23 @@ namespace LootPlan
                 return "the function that computes it (0x2C2540) differs";
             std::int32_t stateSlot = 0;
             std::int8_t settingsSlot = 0, recordSlot = 0;
-            std::uint32_t settings = 0, state = 0, flag = 0, helperFlag = 0;
+            std::uint32_t settings = 0, state = 0, flag = 0, helperFlag = 0, keys = 0;
             std::uint64_t input = 0, helperInput = 0;
             if (!ReadS32(image, call + kGateStateDisp, stateSlot) || !image.ReadRva(call + kGateSettingsDisp8, settingsSlot) ||
                 !image.ReadRva(call + kGateRecordDisp8, recordSlot) || !ReadU32(image, rangeSite + kRangeSettingsDisp, settings) ||
                 !ReadU32(image, reachSite + kReachStateDisp, state) || !ReadU32(image, rangeSite + kRangeFlagDisp, flag) ||
-                !ReadU32(image, target + kGateHelperFlagDisp, helperFlag) ||
+                !ReadU32(image, target + kGateHelperFlagDisp, helperFlag) || !ReadU32(image, rangeSite + kRangeKeyDisp, keys) ||
                 !CallTarget(image, rangeSite + kRangeInputCall, input) || !JmpTarget(image, target + kGateHelperInputJmp, helperInput))
                 return "its fields could not be read";
             if (static_cast<std::int64_t>(stateSlot) - recordSlot != static_cast<std::int64_t>(state) ||
                 static_cast<std::int64_t>(settingsSlot) - recordSlot != static_cast<std::int64_t>(settings) || helperFlag != flag ||
                 helperInput != input)
                 return "it reads other fields than the magnet";
-            helper = target;
+            plan.gateHelper = target;
+            plan.keyHeld = input;
+            plan.offsets.playerOptions = settings;
+            plan.offsets.autoCollect = flag;
+            plan.offsets.keyInput = keys;
             return nullptr;
         }
 
@@ -803,6 +807,17 @@ namespace LootPlan
             wanted -= lists[l].count;
         }
         return false;
+    }
+
+    bool DescriptorName(const ImageView& image, std::uint64_t descriptorRva, std::uint32_t listOffset, std::uint32_t index,
+        char* out, std::size_t outSize)
+    {
+        std::uint64_t pointer = 0, entries = 0;
+        if (descriptorRva == 0 || !image.ReadRva(descriptorRva + listOffset, pointer) ||
+            !image.ReadRva(descriptorRva + listOffset + 8, entries) || pointer <= image.runtimeBase ||
+            pointer - image.runtimeBase >= image.size || index >= entries || entries >= 64)
+            return false;
+        return ReadNameAt(image, pointer - image.runtimeBase + 16ull * index, out, outSize);
     }
 
     std::uint64_t FunctionRootInProcess(std::uint64_t rva)
@@ -1351,7 +1366,7 @@ namespace LootPlan
         {
             const std::uint64_t cleanup = plan.sites[kSiteListRelease].rva;
             const char* problem = CheckGateArgument(image, plan.magnetCallSite, rangeSite,
-                cleanup > kReachBitSize ? cleanup - kReachBitSize : 0, plan.gateHelper);
+                cleanup > kReachBitSize ? cleanup - kReachBitSize : 0, plan);
             if (problem != nullptr)
             {
                 Fail(plan, kFeatureLoose, "the collect gate's argument is not the expected one: %s", problem);

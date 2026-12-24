@@ -1,4 +1,5 @@
 #include "loot/loot_interact.h"
+#include "loot/loot_engine.h"
 #include "loot/loot_magnet.h"
 
 #include <cstdio>
@@ -6,19 +7,17 @@
 
 namespace LootInteract
 {
-    TrackedTable g_tracked;
+    PlayerState g_players[kMaxPlayers];
     HandledRecord g_handled;
-    ResultTable g_results;
     AttemptRing g_attempts;
-    std::atomic<std::uint32_t> g_passClock{ 0 };
     std::atomic<std::uint32_t> g_handledBodies{ 0 }, g_handledChests{ 0 }, g_recordsFull{ 0 };
 
     namespace
     {
-        std::uint32_t g_passSeq = 0;      // passes in this world, 0 = none yet
-        std::uint32_t g_lastPassMs = 0;   // real time and game tick of the last one
-        std::uint32_t g_lastGameTick = 0;
-        std::uint32_t g_chestTurn = 0;    // the first chest in the box whose place is kept in the next pass
+        // Owner thread only, all players together.
+        std::uint32_t g_lastAnyPassMs = 0;  // real time of the last pass, 0 = none in this world
+        std::uint32_t g_budgetTick = 0;     // events sent in this game tick
+        std::uint32_t g_budgetUsed = 0;
 
         int CompareGuid(const std::uint8_t* a, const std::uint8_t* b) { return std::memcmp(a, b, 16); }
 
@@ -388,7 +387,7 @@ namespace LootInteract
         return found;
     }
 
-    Claim HandledRecord::ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId)
+    Claim HandledRecord::ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId, std::uint64_t session)
     {
         Body* body = FindBody(id, tmpl);
         if (body == nullptr)
@@ -399,9 +398,9 @@ namespace LootInteract
                 return kClaimFull;
             }
             body = &m_bodies[m_bodyCount++];
-            *body = Body{ id, 0, tmpl, 0, 0, 1 };
+            *body = Body{ session, id, 0, tmpl, 0, 0, 1 };
         }
-        if (body->done != 0 || (!loot && body->accepts >= kCorpseMaxAccepts))
+        if (body->session != session || body->done != 0 || (!loot && body->accepts >= kCorpseMaxAccepts))
             return kClaimHandled;
         if (loot)
             body->done = 1;
@@ -413,9 +412,10 @@ namespace LootInteract
         return kClaimOk;
     }
 
-    void HandledRecord::EndBody(std::uint32_t id, std::uint16_t tmpl)
+    void HandledRecord::EndBody(std::uint32_t id, std::uint16_t tmpl, std::uint64_t session)
     {
-        if (Body* body = FindBody(id, tmpl))
+        Body* body = FindBody(id, tmpl);
+        if (body != nullptr && body->session == session)
             body->done = 1;
     }
 
@@ -583,7 +583,7 @@ namespace LootInteract
     {
         static const char* kEnds[kEndCount] = { "none", "loot_sent", "send_failed", "not_accepted", "offer_changed", "other_player",
             "not_ready", "no_random_loot_lock", "disabled_or_locked", "offer_gone", "already_handled", "record_full", "unseen_10s",
-            "entity_gone", "world_change" };
+            "entity_gone", "world_change", "excluded" };
         static const char* kResultNames[kResCount] = { "none", "gone", "all_empty", "some_moved", "unchanged", "still_there", "unknown",
             "dropped" };
         static const char* kLocks[] = { "unknown", "no", "yes" };
@@ -645,18 +645,93 @@ namespace LootInteract
         }
     }
 
-    void ResetPassState()
+    // ---- players ----
+
+    namespace
     {
-        g_tracked.Clear(&LogDrop);
-        g_results.Clear();
+        void ClearPlayer(PlayerState& player)
+        {
+            player.tracked.Clear(&LogDrop);
+            player.results.Clear();
+            player.loose.Clear();
+            player.playerId = 0;
+            player.sessionKey = 0;
+            player.lastExtTick = player.lastPassTick = 0;
+            player.passSeq = player.passClock = player.lastPassMs = player.lastGameTick = player.chestTurn = 0;
+        }
+
+        // The record says that an entity is gone: nobody waits for it any more.
+        void ForgetEverywhere(std::uint32_t id, std::uint16_t tmpl, EndReason reason)
+        {
+            for (PlayerState& player : g_players)
+                if (player.playerId != 0)
+                    player.tracked.Forget(id, tmpl, &LogDrop, reason);
+        }
+    }
+
+    PlayerState* FindPlayer(std::uint32_t playerId, std::uint64_t sessionKey, std::uint32_t now)
+    {
+        PlayerState* found = nullptr;
+        for (int i = 0; i < LootRuntime::g_maxPlayers; ++i)
+        {
+            PlayerState& player = g_players[i];
+            if (player.playerId == playerId)
+            {
+                found = &player;
+                break;
+            }
+            const bool usable = player.playerId == 0 || LootRuntime::TickAge(now, player.lastUseMs) >= kPlayerUnusedMs;
+            if (usable && (found == nullptr || (found->playerId != 0 && player.playerId == 0)))
+                found = &player;
+        }
+        if (found == nullptr)
+            return nullptr;
+        if (found->playerId != playerId || found->sessionKey != sessionKey)
+        {
+            if (found->playerId != 0)
+                ClearPlayer(*found);
+            found->playerId = playerId;
+            found->sessionKey = sessionKey;
+        }
+        found->lastUseMs = now;
+        return found;
+    }
+
+    void ResetPlayers()
+    {
+        for (PlayerState& player : g_players)
+            if (player.playerId != 0)
+                ClearPlayer(player);
         g_handled.Clear();
-        g_passSeq = 0;
-        g_lastPassMs = 0;
-        g_lastGameTick = 0;
-        g_chestTurn = 0;
-        g_passClock.store(0, std::memory_order_relaxed);
+        g_lastAnyPassMs = 0;
+        g_budgetTick = g_budgetUsed = 0;
         g_handledBodies.store(0, std::memory_order_relaxed);
         g_handledChests.store(0, std::memory_order_relaxed);
+    }
+
+    std::uint32_t EventsLeft(std::uint32_t tick)
+    {
+        // Without a game tick every pass counts for itself.
+        if (!LootRuntime::g_frame.worldTracking || tick != g_budgetTick)
+        {
+            g_budgetTick = tick;
+            g_budgetUsed = 0;
+        }
+        return g_budgetUsed < LootRuntime::g_eventsPerTick ? LootRuntime::g_eventsPerTick - g_budgetUsed : 0;
+    }
+
+    void NoteSeen(std::uint32_t playerId, std::uint32_t itemId, std::uint32_t amount, int row, LootFilter::Verdict verdict,
+        std::uint32_t now)
+    {
+        if (LootRuntime::g_seen == nullptr || itemId == 0)
+            return;
+        LootEngine::SeenItem item;
+        item.itemId = itemId;
+        item.tickMs = now;
+        item.amount = static_cast<std::uint16_t>(amount < 0xFFFF ? amount : 0xFFFF);
+        item.row = static_cast<std::uint8_t>(row);
+        item.verdict = verdict;
+        LootRuntime::g_seen(playerId, item);
     }
 
     // ---- ResultTable ----
@@ -792,6 +867,9 @@ namespace LootInteract
 
         struct PassContext
         {
+            const LootCore::MagnetCall* call;
+            LootCore::PlayerPolicy policy; // as last answered
+            PlayerState* player;
             std::uint8_t* record;
             void* world;
             std::uint32_t playerId;
@@ -803,7 +881,6 @@ namespace LootInteract
             std::uint32_t rows;
             bool plants;
             bool chests;
-            float groundR, corpseR, chestR;
             std::uint32_t budget;
             std::uint32_t seq;
             StepConfig config;
@@ -825,10 +902,9 @@ namespace LootInteract
             return *reinterpret_cast<const std::uint64_t*>(c.record + offset);
         }
 
-        // True when id is a player the magnet has seen (a guest) other than the local player.
+        // True when id is a player the magnet has seen (a guest) other than the player of the call.
         // The ring has a slot per server player (16): a guest loses its slot only to a 17th
-        // distinct id, and if it was seen in the last 10 s every row pauses instead
-        // (PlayerRing::Overflowed, R2-4).
+        // distinct id. On the client every row pauses then (PlayerRing::Overflowed, R2-4).
         bool IsOtherPlayer(std::uint32_t id, std::uint32_t localId)
         {
             if (id == 0 || id == localId)
@@ -1022,6 +1098,46 @@ namespace LootInteract
             }
         }
 
+        std::uint32_t RowBitOf(Kind kind) { return 1u << RowOf(kind); }
+
+        // The player's rules right now, also after his own key press since the call began.
+        bool StillAllowed(PassContext& c, Kind kind, double distance)
+        {
+            LootCore::PlayerPolicy now;
+            if (g_passThrough.load(std::memory_order_relaxed) != 0 || g_policy(*c.call, now) != LootCore::kCollect ||
+                now.sessionKey != c.policy.sessionKey)
+            {
+                c.stop = true;
+                return false;
+            }
+            c.policy = now;
+            return (now.rows & RowBitOf(kind)) != 0 && distance <= now.radius[RowOf(kind)];
+        }
+
+        // Is there anything in it that the player's list leaves? One excluded or unreadable item is
+        // enough, because the game gives out only whole sources.
+        LootFilter::Verdict CheckSource(PassContext& c, void* entity, Kind kind)
+        {
+            const LootFilter::ItemFilter* filter = c.policy.filter;
+            LootFilter::Verdict verdict = LootFilter::Check(filter, false, 0);
+            if (verdict != LootFilter::kUnreadable || kind == kKindPlant)
+                return verdict; // no list, an empty one, or a plant: nobody knows what it gives
+            Slot slots[LootPlan::kSlotCount];
+            if (!ReadSlots(c.record, entity, slots))
+                return verdict;
+            verdict = LootFilter::kAllow;
+            for (const Slot& slot : slots)
+            {
+                if (slot.Empty())
+                    continue;
+                const LootFilter::Verdict v = LootFilter::Check(filter, true, slot.id);
+                NoteSeen(c.playerId, slot.id, slot.count, RowOf(kind), v, c.realNow);
+                if (v != LootFilter::kAllow)
+                    verdict = v;
+            }
+            return verdict;
+        }
+
         // Sends what Step decided, if the record allows it. The record comes first, so an event that
         // could not be sent is not tried again either.
         void Act(PassContext& c, void* entity, Tracked& t, const Action& action, const std::int64_t* position)
@@ -1036,7 +1152,7 @@ namespace LootInteract
                     g_handled.FindChest(t.id, t.tmpl, t.place); // it may have moved since it was in reach
             }
             else if (kind != kKindPlant || loot)
-                claim = g_handled.ClaimBody(t.id, t.tmpl, loot, action.id);
+                claim = g_handled.ClaimBody(t.id, t.tmpl, loot, action.id, c.policy.sessionKey);
             if (claim != kClaimOk)
             {
                 --(loot ? t.loots : t.accepts);
@@ -1056,6 +1172,7 @@ namespace LootInteract
                 return;
             }
             --c.budget;
+            ++g_budgetUsed;
             if (!loot)
             {
                 g_counters.accept.fetch_add(1, std::memory_order_relaxed);
@@ -1068,13 +1185,13 @@ namespace LootInteract
             t.info.lootTick = c.tick;
             if (kind == kKindPlant)
             {
-                g_results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, nullptr, nullptr, c.realNow, c.tick);
+                c.player->results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, nullptr, nullptr, c.realNow, c.tick);
                 return;
             }
             if (kind != kKindChest)
                 t.info.lock = LockOf(c, t.id); // only for the log, so after the event
             const AttemptLine line = LineFor(t);
-            g_results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, &line, slots ? before : nullptr, c.realNow, c.tick);
+            c.player->results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, &line, slots ? before : nullptr, c.realNow, c.tick);
         }
 
         void ProcessEntity(PassContext& c, std::uint32_t id, QuerySource source)
@@ -1097,7 +1214,7 @@ namespace LootInteract
             bool keepPlace = false;
             if (entry != nullptr && entry->kind == LootTables::kKindChest && source == kFromInventory && g_handled.ChestCount() != 0)
             {
-                keepPlace = c.chestsSeen >= g_chestTurn && c.chestsSeen < g_chestTurn + kChestPlaces;
+                keepPlace = c.chestsSeen >= c.player->chestTurn && c.chestsSeen < c.player->chestTurn + kChestPlaces;
                 ++c.chestsSeen;
             }
             if (kind == kKindNone && !keepPlace)
@@ -1113,8 +1230,7 @@ namespace LootInteract
             if (kind == kKindNone)
                 return;
             const double distance = FixedDistance(transform, c.playerPos);
-            const float radius = kind == kKindPlant ? c.groundR : kind == kKindChest ? c.chestR : c.corpseR;
-            if (!(distance <= radius))
+            if (!(distance <= c.policy.radius[RowOf(kind)]))
                 return;
             if (kind == kKindChest)
                 g_counters.chestHit.fetch_add(1, std::memory_order_relaxed);
@@ -1124,14 +1240,14 @@ namespace LootInteract
                 g_counters.corpseHit.fetch_add(1, std::memory_order_relaxed);
 
             const auto tmpl = static_cast<std::uint16_t>(entry - LootTables::kTemplates);
-            Tracked* t = g_tracked.Touch(id, kind, tmpl, c.now, &LogDrop);
+            Tracked* t = c.player->tracked.Touch(id, kind, tmpl, c.now, &LogDrop);
             if (t == nullptr || t->passSeq == c.seq)
                 return; // table full, or already handled in this pass (no event twice per pass)
             if (t->passSeq == 0) // new in the table
             {
                 std::memcpy(t->place, transform, sizeof(t->place));
                 const HandledRecord::Body* body = kind != kKindChest ? g_handled.FindBody(id, tmpl) : nullptr;
-                if (body != nullptr && body->done == 0)
+                if (body != nullptr && body->done == 0 && body->session == c.policy.sessionKey)
                 {
                     // Left between our accept and the loot event: the same attempt goes on. Step
                     // ends it if the accept is not ours any more (the player's own E too).
@@ -1156,9 +1272,6 @@ namespace LootInteract
                 g_counters.budgetStops.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            // A menu opened since the wrapper looked: nothing this time.
-            if (g_uiOpen.load(std::memory_order_relaxed) != 0)
-                return;
             // The game may refuse this player's E: nothing, and no attempt is used up. Before the
             // first accept, the waits start when the rights are there.
             if (!MayLoot(c.rights))
@@ -1193,13 +1306,30 @@ namespace LootInteract
                 (o.dead ? kSeenDead : 0) | (o.lockOk ? kSeenLockOk : 0));
 
             c.config.fixedLoot = IsFixedLoot(entry);
+            const Tracked before = *t;
             const Action action = Step(*t, o, c.now, c.playerId, c.config);
             if (action.type != kActNone)
-                Act(c, entity, *t, action, transform);
+            {
+                const bool allowed = StillAllowed(c, kind, distance);
+                const LootFilter::Verdict verdict = allowed ? CheckSource(c, entity, kind) : LootFilter::kListPaused;
+                if (verdict == LootFilter::kAllow)
+                    Act(c, entity, *t, action, transform);
+                else
+                {
+                    *t = before; // no attempt is used up
+                    if (verdict == LootFilter::kListPaused)
+                        return; // not now
+                    // Left for good, also if the list changes later. After our accept, the record
+                    // keeps everybody else away from it; before it, only this player stays away.
+                    t->phase = kPhaseDone;
+                    t->info.end = kEndExcluded;
+                    g_skippedSources.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
             if (t->phase == kPhaseDone)
             {
                 if (kind != kKindChest)
-                    g_handled.EndBody(id, tmpl);
+                    g_handled.EndBody(id, tmpl, c.policy.sessionKey);
                 LogEnd(*t);
             }
         }
@@ -1258,8 +1388,8 @@ namespace LootInteract
         {
             __try
             {
-                g_handled.Sweep(&AliveNow, [](void*, std::uint32_t id, std::uint16_t tmpl) { g_tracked.Forget(id, tmpl, &LogDrop); }, &c);
-                g_tracked.Sweep(c.now, &LogDrop);
+                g_handled.Sweep(&AliveNow, [](void*, std::uint32_t id, std::uint16_t tmpl) { ForgetEverywhere(id, tmpl, kEndGone); }, &c);
+                c.player->tracked.Sweep(c.now, &LogDrop);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
@@ -1269,29 +1399,31 @@ namespace LootInteract
         }
     }
 
-    void InteractPass(void* record, void* world, std::uint32_t playerId, const std::int64_t* playerPos, std::uint32_t now,
-        std::uint32_t tick)
+    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player)
     {
         using namespace LootRuntime;
-        if (record == nullptr || world == nullptr || playerPos == nullptr || playerId == 0 || g_fns.query == nullptr ||
+        if (call.record == nullptr || call.context == nullptr || call.playerId == 0 || g_fns.query == nullptr ||
             g_list.inlineOffset != 0x28 || g_list.inlineCapacity != 0x20)
             return;
+        const std::uint32_t now = call.nowMs;
         PassContext c{};
-        c.record = static_cast<std::uint8_t*>(record);
-        c.world = world;
-        c.playerId = playerId;
-        c.playerPos = playerPos;
+        c.call = &call;
+        c.policy = policy;
+        c.player = &player;
+        c.record = static_cast<std::uint8_t*>(const_cast<void*>(call.record));
+        c.world = const_cast<void*>(call.context);
+        c.playerId = call.playerId;
+        c.playerPos = call.position;
         c.realNow = now;
-        c.tick = tick;
-        c.generation = g_worldGeneration.load(std::memory_order_relaxed);
-        c.rows = g_effective.load(std::memory_order_relaxed);
+        c.tick = call.gameTick;
+        c.generation = call.world;
+        c.rows = policy.rows;
         c.plants = kPlantsAllowed && g_plantsAllowed.load(std::memory_order_relaxed) != 0;
         c.chests = kChestsAllowed;
-        c.groundR = g_groundRadius.load(std::memory_order_relaxed);
-        c.corpseR = g_corpseRadius.load(std::memory_order_relaxed);
-        c.chestR = g_chestRadius.load(std::memory_order_relaxed);
-        c.budget = kEventsPerPass;
-        c.config.corpseDelayMs = g_corpseDelayMs.load(std::memory_order_relaxed);
+        c.budget = EventsLeft(call.gameTick);
+        for (const std::uint32_t limit : { kEventsPerPass, static_cast<std::uint32_t>(policy.eventsPerPass) })
+            c.budget = c.budget < limit ? c.budget : limit;
+        c.config.corpseDelayMs = policy.extraCorpseDelayMs;
 
         const bool plantsOn = (c.rows & kRowGroundBit) != 0 && c.plants;
         const bool corpsesOn = (c.rows & kRowCorpsesBit) != 0;
@@ -1299,24 +1431,25 @@ namespace LootInteract
         if (!plantsOn && !corpsesOn && !chestsOn)
             return;
         // A pass only counts when the game has moved on since the last one.
-        if (g_frame.worldTracking && g_passSeq != 0 && tick == g_lastGameTick)
+        if (g_frame.worldTracking && player.passSeq != 0 && call.gameTick == player.lastGameTick)
             return;
-        const std::uint32_t sinceLast = g_passSeq == 0 ? 0 : now - g_lastPassMs;
-        c.now = g_passClock.load(std::memory_order_relaxed) + (sinceLast < kMaxPassStepMs ? sinceLast : kMaxPassStepMs);
-        g_passClock.store(c.now, std::memory_order_relaxed);
-        if (TickAge(now, g_lastPassMs) >= kUnseenExpireMs) // real time, and before any event
-            g_handled.EndPlaced([](void*, std::uint32_t id, std::uint16_t tmpl) { g_tracked.Forget(id, tmpl, &LogDrop, kEndUnseen); }, nullptr);
-        g_lastPassMs = now;
-        g_lastGameTick = tick;
-        c.seq = ++g_passSeq == 0 ? ++g_passSeq : g_passSeq;
-        c.rights = ReadRights(record, playerId);
+        const std::uint32_t sinceLast = player.passSeq == 0 ? 0 : now - player.lastPassMs;
+        player.passClock += sinceLast < kMaxPassStepMs ? sinceLast : kMaxPassStepMs;
+        c.now = player.passClock;
+        if (TickAge(now, g_lastAnyPassMs) >= kUnseenExpireMs) // real time, and before any event
+            g_handled.EndPlaced([](void*, std::uint32_t id, std::uint16_t tmpl) { ForgetEverywhere(id, tmpl, kEndUnseen); }, nullptr);
+        g_lastAnyPassMs = now;
+        player.lastPassMs = now;
+        player.lastGameTick = call.gameTick;
+        c.seq = ++player.passSeq == 0 ? ++player.passSeq : player.passSeq;
+        c.rights = ReadRights(call.record, call.playerId);
 
-        const float half = PassHalfExtent(c.rows, c.plants, c.chests, c.groundR, c.corpseR, c.chestR);
+        const float half = PassHalfExtent(c.rows, c.plants, c.chests, policy.radius[0], policy.radius[2], policy.radius[3]);
         alignas(16) float aabb[8] = {};
         constexpr float kScale = 1.0f / 4294967296.0f;
         for (int k = 0; k < 3; ++k)
         {
-            const float centre = static_cast<float>(playerPos[k]) * kScale;
+            const float centre = static_cast<float>(call.position[k]) * kScale;
             aabb[k] = centre - half;
             aabb[4 + k] = centre + half;
         }
@@ -1327,7 +1460,7 @@ namespace LootInteract
             RunQuery(c, LootPlan::kHashDestroyOnLoot, kFromDestroyOnLoot);
         if (!c.fault && !c.stop && corpsesOn)
             RunQuery(c, LootPlan::kHashDisableColliderModeChanges, kFromDeadMarker);
-        g_chestTurn = c.chestsSeen > g_chestTurn + kChestPlaces ? g_chestTurn + kChestPlaces : 0;
+        c.player->chestTurn = c.chestsSeen > c.player->chestTurn + kChestPlaces ? c.player->chestTurn + kChestPlaces : 0;
         if (!c.fault && !Sweep(c))
             c.fault = true;
         if (c.rightsBlocked)
@@ -1371,16 +1504,16 @@ namespace LootInteract
         }
     }
 
-    void CheckResults(void* record, void* world, std::uint32_t now, std::uint32_t tick)
+    void CheckResults(const LootCore::MagnetCall& call, PlayerState& player)
     {
         // lookup is only known to be valid when the whole pass resolved.
-        if (g_results.Pending() == 0 || LootRuntime::g_resultsOff.load(std::memory_order_relaxed) != 0 ||
-            LootRuntime::g_fns.query == nullptr || record == nullptr || world == nullptr)
+        if (player.results.Pending() == 0 || LootRuntime::g_resultsOff.load(std::memory_order_relaxed) != 0 ||
+            LootRuntime::g_fns.query == nullptr || call.record == nullptr || call.context == nullptr)
             return;
-        ProbeContext context{ static_cast<std::uint8_t*>(record), world };
+        ProbeContext context{ static_cast<std::uint8_t*>(const_cast<void*>(call.record)), const_cast<void*>(call.context) };
         __try
         {
-            g_results.Check(now, tick, &ProbeEntity, &context);
+            player.results.Check(call.nowMs, call.gameTick, &ProbeEntity, &context);
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {

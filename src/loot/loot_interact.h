@@ -114,6 +114,7 @@ namespace LootInteract
         kEndUnseen,        // 10 s of passes without it; placed corpses also: 10 s without a pass
         kEndGone,          // the entity no longer exists
         kEndWorldChange,
+        kEndExcluded,      // left because of the player's exclusion list
         kEndCount
     };
 
@@ -226,6 +227,8 @@ namespace LootInteract
         kClaimFull,    // no room: no event
     };
 
+    // Shared by all players: one owner per source. The player who sent the first event keeps it
+    // (session); nobody else gets an event for it, also when his list left it.
     // Bodies and looted plants by entity id and template, chests by template and by id or place. An
     // entry is made before the first event and is the last word on a second one, whatever the state
     // machine says. Nothing is ever evicted: when a list is full, new entities of that kind get no
@@ -248,6 +251,7 @@ namespace LootInteract
 
         struct Body
         {
+            std::uint64_t session; // PlayerPolicy::sessionKey of its owner
             std::uint32_t id;
             std::uint32_t sentId;  // of the last accept
             std::uint16_t tmpl;
@@ -278,8 +282,8 @@ namespace LootInteract
 
         // Before an accept or the loot event. Bodies: up to kCorpseMaxAccepts accepts until the loot
         // event, which is allowed once (plants too). Chests: one accept, then one loot event.
-        Claim ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId);
-        void EndBody(std::uint32_t id, std::uint16_t tmpl); // it gets no more events
+        Claim ClaimBody(std::uint32_t id, std::uint16_t tmpl, bool loot, std::uint32_t sentId, std::uint64_t session);
+        void EndBody(std::uint32_t id, std::uint16_t tmpl, std::uint64_t session); // it gets no more events, if it is his
         Claim ClaimChest(std::uint32_t id, std::uint16_t tmpl, const std::int64_t* pos, bool loot);
 
         // What lives under an id now, for Sweep. kGone = nothing, or another template. If it is
@@ -405,7 +409,7 @@ namespace LootInteract
     };
     using ProbeFn = void (*)(void* context, std::uint32_t id, std::uint16_t tmpl, bool slots, Probe& out);
 
-    // Entities a loot event was sent for, checked at 10 Hz in the local player's calls. Every Add
+    // Entities a loot event was sent for, checked at 10 Hz in the calls of that player. Every Add
     // counts exactly one result into g_rowTotals.
     // - Loose items and plants: gone, or still there after 2 s.
     // - Bodies and chests: gone, or all slots empty in a later game tick, else compared after 2 s.
@@ -443,27 +447,56 @@ namespace LootInteract
     constexpr std::uint32_t kResultMs = 2000;
     constexpr std::uint32_t kResultGapMs = 1000;
     constexpr std::uint32_t kResultCheckMs = 100;
-    extern ResultTable g_results; // owner thread only
-    // Owner thread, local player only, after the pass. Guarded; a fault only stops these checks.
-    void CheckResults(void* record, void* world, std::uint32_t now, std::uint32_t tick);
     int RowOf(Kind kind); // plants 0, corpses/creatures 2, chests 3
 
     // Box half-extent of the pass: largest effective pass-row radius + 2 m.
     float PassHalfExtent(std::uint32_t rows, bool plantsAllowed, bool chestsAllowed, float groundR, float corpseR, float chestR);
 
-    // The pass itself (wrapper thread, owner flag held, local player only). playerPos = the
-    // magnet's [record+0x28] position, tick = the game tick (0 when world changes are not
-    // detected; otherwise a second pass in the same tick does nothing). Never throws. A fault
-    // switches the pass off; one in the RandomLootLock query only row 4. Without kPassRights it
-    // sends nothing, but still keeps the records up to date.
-    void InteractPass(void* record, void* world, std::uint32_t playerId, const std::int64_t* playerPos, std::uint32_t now,
-        std::uint32_t tick);
+    // ---- everything that is remembered about one player ----
 
-    void ResetPassState(); // another server world, or arming
-    extern TrackedTable g_tracked;   // owner thread only
+    constexpr int kMaxPlayers = 16;
+    struct PlayerState
+    {
+        std::uint32_t playerId = 0;   // entity id, 0 = free
+        std::uint64_t sessionKey = 0; // PlayerPolicy::sessionKey
+        std::uint32_t lastUseMs = 0;
+        std::uint32_t lastExtTick = 0;
+        std::uint32_t lastPassTick = 0;
+        std::uint32_t passSeq = 0;      // passes in this world, 0 = none yet
+        std::uint32_t passClock = 0;
+        std::uint32_t lastPassMs = 0;   // real time and game tick of the last one
+        std::uint32_t lastGameTick = 0;
+        std::uint32_t chestTurn = 0;    // the first chest in the box whose place is kept in the next pass
+        LootRuntime::LooseCache loose;
+        TrackedTable tracked;
+        ResultTable results;
+    };
+    extern PlayerState g_players[kMaxPlayers]; // owner thread only (LootRuntime::g_passOwner)
+
+    // The entry of a player, a new one if needed. Another sessionKey empties it first: what was
+    // seen and planned belongs to somebody else. nullptr = no entry free: vanilla.
+    PlayerState* FindPlayer(std::uint32_t playerId, std::uint64_t sessionKey, std::uint32_t now);
+    constexpr std::uint32_t kPlayerUnusedMs = 1000; // then another player may get the entry
+
+    // Accept and loot events that all players together may still send in this game tick.
+    std::uint32_t EventsLeft(std::uint32_t tick);
+
+    // The pass itself (wrapper thread, owner flag held, only with LootCore::kCollect). Uses the
+    // position and game tick of the call (0 when world changes are not detected; otherwise a second
+    // pass in the same tick does nothing). The policy is asked again right before each event.
+    // Never throws. A fault switches the pass off; one in the RandomLootLock query only row 4.
+    // Without kPassRights it sends nothing, but still keeps the records up to date.
+    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player);
+    // After the pass. Guarded; a fault only stops these checks.
+    void CheckResults(const LootCore::MagnetCall& call, PlayerState& player);
+
+    // Tells g_seen about an item, for "last seen" lists.
+    void NoteSeen(std::uint32_t playerId, std::uint32_t itemId, std::uint32_t amount, int row, LootFilter::Verdict verdict,
+        std::uint32_t now);
+
+    void ResetPlayers(); // another server world, or arming: players and the record
     extern HandledRecord g_handled;  // owner thread only
-    extern std::atomic<std::uint32_t> g_passClock;     // of the last pass, for the debug line
-    extern std::atomic<std::uint32_t> g_handledBodies; // entries of the records after the last pass
+    extern std::atomic<std::uint32_t> g_handledBodies; // entries of the record after the last pass
     extern std::atomic<std::uint32_t> g_handledChests;
     extern std::atomic<std::uint32_t> g_recordsFull;   // bit 0 = bodies and plants, bit 1 = chests
 }
