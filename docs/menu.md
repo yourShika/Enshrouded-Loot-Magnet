@@ -22,23 +22,82 @@ mit Mauszeiger öffnest. Laufen und Umsehen geht auch bei offenem Menü.
 | Taste | Wirkung |
 |---|---|
 | Pfeil hoch / runter, Num 8 / Num 2 | Zeile auswählen |
-| Leertaste, Num 5 | Schalter ein oder aus |
+| Leertaste, Num 5 | Seite „Schalter“: ein oder aus |
+| Enter, Num 5 | Seite „Ausschlüsse“: Gegenstand ausschließen oder wieder erlauben |
+| Pfeil rechts / links | Seite „Ausschlüsse“: alle Gegenstände mit diesem Namen ausschließen / erlauben |
+| Entf | Seite „Ausschlüsse“: Gegenstand wieder erlauben |
+| Bild auf / Bild ab | Seite „Ausschlüsse“: blättern |
 | Tab | zwischen „Schalter“ und „Ausschlüsse“ wechseln |
 | A–Z, 0–9, Leertaste | Text im Suchfeld der Seite „Ausschlüsse“ |
 | Rücktaste | letztes Zeichen im Suchfeld löschen |
 | F9, Esc | schließen |
 
-Solange das Menü offen ist, bekommt das Spiel diese Tasten nicht, ebenso Pfeil links und
-rechts, Enter, Bild auf, Bild ab und Entf. Alle anderen Tasten gehen weiter an das Spiel,
-auch F7 und F10 der Minimap sowie Plus und Minus. Nur im Suchfeld gehören auch die
-Buchstaben und Ziffern dem Menü, dort kannst du also nicht mit WASD laufen.
+Solange das Menü offen ist, bekommt das Spiel diese Tasten nicht. Alle anderen
+Tasten gehen weiter an das Spiel, auch F7 und F10 der Minimap sowie Plus und Minus. Nur auf
+der Seite „Ausschlüsse“ gehören auch die Buchstaben und Ziffern dem Menü, dort kannst du
+also nicht mit WASD laufen.
 
 Die Tasten 1 bis 4 schalten nichts mehr direkt um. Umlaute lassen sich im Suchfeld nicht
-eingeben.
+eingeben, gefunden werden sie trotzdem (siehe unten).
 
 ## Seite „Ausschlüsse“
 
-Die Seite hat bisher nur das Suchfeld. Die Liste fehlt noch, das steht auch im Menü.
+Was hier steht, sammelt der Mod nicht mehr von selbst ein. Mit **E** kannst du es immer
+aufheben, und es wird nie etwas gelöscht.
+
+- **Suchen:** Tippe einen Teil des Namens. Es zählen der deutsche, der englische und der
+  interne Name sowie die Nummer. Mehrere Wörter dürfen in beliebiger Reihenfolge stehen. Für
+  „Bücher“ geht `bucher` und `buecher`. Enter schließt den gewählten Gegenstand aus.
+- **Zuletzt gesehen:** Gegenstände, die der Mod zuletzt gesehen hat. Dieser Teil ändert sich
+  nicht, solange das Menü offen ist.
+- **Ausgeschlossen:** deine Liste. Darüber steht, wie viele Gegenstände darin sind und wie
+  viele Funde der Mod seit dem Spielstart ihretwegen liegen gelassen hat.
+- **Liste zurücksetzen:** erlaubt wieder alles. Enter fragt nach, ein zweites Enter innerhalb
+  von 5 Sekunden führt es aus.
+
+Mehrere Gegenstände können gleich heißen. Dann steht der interne Name daneben. Enter gilt nur
+für den gewählten Gegenstand, Pfeil rechts für alle mit diesem Namen.
+
+Gut zu wissen:
+
+- Liegt in einer Leiche oder Truhe ein ausgeschlossener Gegenstand, bleibt sie ganz liegen.
+- Was beim Ausschließen schon zu dir fliegt, kommt noch an.
+- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie gewohnt, auch
+  Ausgeschlossenes.
+- Solange die Liste nicht leer ist, bleibt der Hinweis „E halten“ sichtbar.
+
+### Die Datei `loot_exclusions.json`
+
+```json
+{
+  "schema": 1,
+  "revision": 7,
+  "items": [
+    { "id": "0x12345678", "name": "Notiz", "added": "2026-12-24T12:10:00Z" }
+  ]
+}
+```
+
+Es zählt nur `id`. `name` ist eine Notiz, die Sprache des Spiels spielt also keine Rolle.
+Höchstens 1024 Einträge sind möglich. Nummern, die der Mod nicht kennt, bleiben stehen und
+heißen im Menü „Unbekannter Gegenstand 0x…“. Änderungen von außen, etwa durch den Launcher,
+gelten nach etwa einer Sekunde.
+
+- **Beschädigt:** Der Mod nimmt die letzte gute Kopie (`loot_exclusions.json.bak`) und hebt
+  die beschädigte Datei als `.bad` auf. Ist auch die Kopie unbrauchbar, sammelt er **nichts**
+  mehr von selbst, bis du im Menü eine neue Liste anlegst oder die Datei reparierst.
+- **Leeren:** Nimm dafür „Liste zurücksetzen“. Löschst du nur die Datei, kommt die Liste aus
+  der Kopie zurück.
+- **Kein Speicherplatz:** Die Änderung gilt trotzdem. Der Mod versucht alle 10 Sekunden, sie
+  zu speichern. Gelingt das nicht, ist sie nach dem Spielende weg.
+- **Neuere Version:** Eine Liste von einer neueren Version wird benutzt, aber nicht geändert.
+
+### Die Namen: `item_catalog.json`
+
+Die Namen liest der Mod im Hintergrund aus deinen eigenen Spieldateien und merkt sie sich in
+`item_catalog.json`. Nach einem Update des Spiels liest er sie neu. Du kannst die Datei
+jederzeit löschen. Lassen sich die Namen nicht lesen, zeigt das Menü Nummern. Deine Liste
+gilt dann genauso.
 
 ## Einstellungen: `loot_menu.json`
 
@@ -91,7 +150,12 @@ Im Log des Mods steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overla
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\ui-tests.ps1
 ```
 
-Das baut die Layer-DLL und alle Tests der Menü-Seite und führt sie aus, ohne Spiel und ohne
+Das braucht Visual Studio 2022 und für die Probedaten node ab 22.15. Es baut die Layer-DLL und alle Tests der Menü-Seite und führt sie aus, ohne Spiel und ohne
 Grafikkarte. `tests/ui/two_layers_gpu.cpp` wird dabei nur übersetzt. Das Programm prüft
 zwei echte Layer auf einer echten Grafikkarte und wird von Hand gestartet; wie, steht am
 Anfang der Datei.
+
+Mit `-Only catalog -GameDir <Ordner von enshrouded.exe>` liest der Test auch die echten
+Spieldateien (nur lesend) und vergleicht die entpackten Blöcke mit denen von node. `-Names
+<names.pkl>` vergleicht zusätzlich alle Namen mit der Datenanalyse. Die Ergebnisse liegen in
+`build\tests-ui` und gehören nicht ins Repository, weil sie Spieltexte enthalten.
