@@ -1,10 +1,11 @@
 #pragma once
 
-// SPIR-V of the sprite shaders in src/overlay/shaders. Not generated here: the words are the ones of
-// src/rework/minimap_shaders_spv.h of Enshrouded Minimap Plus, commit 0c9796b (MIT), built there with
-// DXC -spirv -fspv-target-env=vulkan1.0 -O3 -fspv-entrypoint-name=main from
-//   pergament_sprite.hlsl sha256 3b8354aeccd3b57734458c5cd3e162d50fafb8ed183b275995057803bfc754e6
-//   hdr10_output.hlsl     sha256 5285bccd4e143ddc14c8281e06a6635f7fb878a681df00efcd5051ec20c3b362
+// SPIR-V of the sprite shaders in src/overlay/shaders (entries vsmain and psmain; the HDR variant is
+// hdr10_output.hlsl in front of pergament_sprite.hlsl with OUTPUT_PQ=1). The words are copied from
+// src/rework/minimap_shaders_spv.h of Enshrouded Minimap Plus, commit 0c9796b (MIT), where they were
+// built with DXC -spirv -fspv-target-env=vulkan1.0 -O3 -fspv-entrypoint-name=main.
+// The DXC of Vulkan SDK 1.4.363 makes modules of the same length and with the same number of every
+// instruction from these sources, but in a slightly different order: a rebuild is not byte-identical.
 
 #include <cstddef>
 #include <cstdint>

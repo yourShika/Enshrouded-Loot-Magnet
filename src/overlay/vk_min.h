@@ -13,18 +13,9 @@ namespace LootVk
     // ---- results ----
     constexpr std::int32_t VK_SUCCESS = 0;
     constexpr std::int32_t VK_NOT_READY = 1;
-    constexpr std::int32_t VK_TIMEOUT = 2;
-    constexpr std::int32_t VK_ERROR_OUT_OF_HOST_MEMORY = -1;
-    constexpr std::int32_t VK_ERROR_OUT_OF_DEVICE_MEMORY = -2;
-    constexpr std::int32_t VK_ERROR_INITIALIZATION_FAILED = -3;
     constexpr std::int32_t VK_ERROR_DEVICE_LOST = -4;
-    constexpr std::int32_t VK_ERROR_MEMORY_MAP_FAILED = -5;
 
     // ---- structure types ----
-    constexpr std::uint32_t VK_STRUCTURE_TYPE_APPLICATION_INFO = 0;
-    constexpr std::uint32_t VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1;
-    constexpr std::uint32_t VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO = 2;
-    constexpr std::uint32_t VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO = 3;
     constexpr std::uint32_t VK_STRUCTURE_TYPE_SUBMIT_INFO = 4;
     constexpr std::uint32_t VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
     constexpr std::uint32_t VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE = 6;
@@ -59,8 +50,6 @@ namespace LootVk
     constexpr std::uint32_t VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45;
 
     // ---- formats ----
-    constexpr std::uint32_t VK_FORMAT_R8_UNORM = 9;
-    constexpr std::uint32_t VK_FORMAT_R8G8_UNORM = 16;
     constexpr std::uint32_t VK_FORMAT_R8G8B8A8_UNORM = 37;
     constexpr std::uint32_t VK_FORMAT_R8G8B8A8_SRGB = 43;
     constexpr std::uint32_t VK_FORMAT_B8G8R8A8_UNORM = 44;
@@ -68,9 +57,6 @@ namespace LootVk
     constexpr std::uint32_t VK_FORMAT_A8B8G8R8_UNORM_PACK32 = 51;
     constexpr std::uint32_t VK_FORMAT_A2R10G10B10_UNORM_PACK32 = 58;
     constexpr std::uint32_t VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64;
-    constexpr std::uint32_t VK_FORMAT_R16_SFLOAT = 76;
-    constexpr std::uint32_t VK_FORMAT_R16G16_SFLOAT = 83;
-    constexpr std::uint32_t VK_FORMAT_R32_SFLOAT = 100;
 
     // ---- surface color spaces (VkColorSpaceKHR) ----
     constexpr std::uint32_t VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;
@@ -80,7 +66,6 @@ namespace LootVk
     constexpr std::uint32_t VK_IMAGE_TYPE_2D = 1;
     constexpr std::uint32_t VK_IMAGE_VIEW_TYPE_2D = 1;
     constexpr std::uint32_t VK_IMAGE_TILING_OPTIMAL = 0;
-    constexpr std::uint32_t VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x1;
     constexpr std::uint32_t VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x2;
     constexpr std::uint32_t VK_IMAGE_USAGE_SAMPLED_BIT = 0x4;
     constexpr std::uint32_t VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x10;
@@ -91,18 +76,14 @@ namespace LootVk
     constexpr std::uint32_t VK_QUEUE_FAMILY_IGNORED = 0xFFFFFFFFu;
     constexpr std::uint64_t VK_WHOLE_SIZE = ~0ull;
     constexpr std::uint32_t VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 0x1;
-    constexpr std::uint32_t VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x2;
     constexpr std::uint32_t VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x1;
     constexpr std::uint32_t VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x2;
     constexpr std::uint32_t VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x4;
-    constexpr std::uint32_t VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x8;
 
     // ---- layouts (note: TRANSFER_SRC = 6, TRANSFER_DST = 7) ----
     constexpr std::uint32_t VK_IMAGE_LAYOUT_UNDEFINED = 0;
-    constexpr std::uint32_t VK_IMAGE_LAYOUT_GENERAL = 1;
     constexpr std::uint32_t VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
     constexpr std::uint32_t VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5;
-    constexpr std::uint32_t VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6;
     constexpr std::uint32_t VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7;
     constexpr std::uint32_t VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
 
@@ -116,20 +97,14 @@ namespace LootVk
     constexpr std::uint32_t VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x2;
     constexpr std::uint32_t VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
     constexpr std::uint32_t VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x1;
-    constexpr std::uint32_t VK_QUEUE_GRAPHICS_BIT = 0x1;
     constexpr std::uint32_t VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x1;
     constexpr std::uint32_t VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT = 0x80;
     constexpr std::uint32_t VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x400;
     constexpr std::uint32_t VK_PIPELINE_STAGE_TRANSFER_BIT = 0x1000;
-    constexpr std::uint32_t VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x2000;
-    constexpr std::uint32_t VK_PIPELINE_STAGE_HOST_BIT = 0x4000;
     constexpr std::uint32_t VK_ACCESS_SHADER_READ_BIT = 0x20;
     constexpr std::uint32_t VK_ACCESS_COLOR_ATTACHMENT_READ_BIT = 0x80;
     constexpr std::uint32_t VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x100;
-    constexpr std::uint32_t VK_ACCESS_TRANSFER_READ_BIT = 0x800;
     constexpr std::uint32_t VK_ACCESS_TRANSFER_WRITE_BIT = 0x1000;
-    constexpr std::uint32_t VK_ACCESS_HOST_READ_BIT = 0x2000;
-    constexpr std::uint32_t VK_ACCESS_MEMORY_READ_BIT = 0x8000;
     constexpr std::uint32_t VK_FENCE_CREATE_SIGNALED_BIT = 0x1;
 
     // ---- pipeline state ----
@@ -155,8 +130,6 @@ namespace LootVk
     constexpr std::uint32_t VK_LOGIC_OP_COPY = 3;
 
     // ---- instance / physical device (offscreen test only) ----
-    constexpr std::uint32_t VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2;
-    constexpr std::uint32_t VK_API_VERSION_1_0 = (1u << 22);
 
     // ======================================================================== structs
 
@@ -642,62 +615,7 @@ namespace LootVk
         const void* const* pSignalSemaphores = nullptr;
     };
 
-    struct VkApplicationInfo
-    {
-        std::uint32_t sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        const void* pNext = nullptr;
-        const char* pApplicationName = nullptr;
-        std::uint32_t applicationVersion = 0;
-        const char* pEngineName = nullptr;
-        std::uint32_t engineVersion = 0;
-        std::uint32_t apiVersion = VK_API_VERSION_1_0;
-    };
-
-    struct VkInstanceCreateInfo
-    {
-        std::uint32_t sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-        const void* pNext = nullptr;
-        std::uint32_t flags = 0;
-        const VkApplicationInfo* pApplicationInfo = nullptr;
-        std::uint32_t enabledLayerCount = 0;
-        const char* const* ppEnabledLayerNames = nullptr;
-        std::uint32_t enabledExtensionCount = 0;
-        const char* const* ppEnabledExtensionNames = nullptr;
-    };
-
-    struct VkDeviceQueueCreateInfo
-    {
-        std::uint32_t sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        const void* pNext = nullptr;
-        std::uint32_t flags = 0;
-        std::uint32_t queueFamilyIndex = 0;
-        std::uint32_t queueCount = 1;
-        const float* pQueuePriorities = nullptr;
-    };
-
-    struct VkDeviceCreateInfo
-    {
-        std::uint32_t sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        const void* pNext = nullptr;
-        std::uint32_t flags = 0;
-        std::uint32_t queueCreateInfoCount = 0;
-        const VkDeviceQueueCreateInfo* pQueueCreateInfos = nullptr;
-        std::uint32_t enabledLayerCount = 0;
-        const char* const* ppEnabledLayerNames = nullptr;
-        std::uint32_t enabledExtensionCount = 0;
-        const char* const* ppEnabledExtensionNames = nullptr;
-        const void* pEnabledFeatures = nullptr;
-    };
-
-    struct VkQueueFamilyProperties { std::uint32_t queueFlags = 0, queueCount = 0, timestampValidBits = 0; VkExtent3D minImageTransferGranularity; };
-
     // VkPhysicalDeviceProperties is 824 bytes; only the head is read by name.
-    struct VkPhysicalDevicePropertiesHead
-    {
-        std::uint32_t apiVersion, driverVersion, vendorID, deviceID, deviceType;
-        char deviceName[256];
-        std::uint8_t pipelineCacheUUID[16];
-    };
     constexpr std::size_t kPhysicalDevicePropertiesSize = 824;
     constexpr std::size_t kLimitsOffset = 296;                    // VkPhysicalDeviceLimits inside the properties
     constexpr std::size_t kLimitMaxPushConstantsSizeOffset = kLimitsOffset + 32;
@@ -752,7 +670,6 @@ namespace LootVk
     // ======================================================================== entry points
 
     using PFN_GetDeviceProcAddr = void* (__fastcall*)(void* device, const char* name);
-    using PFN_GetInstanceProcAddr = void* (__fastcall*)(void* instance, const char* name);
 
     // device-level, used by the renderer
     using PFN_CreateBuffer = std::int32_t(__fastcall*)(void* device, const VkBufferCreateInfo* info, const void* allocator, void** buffer);
@@ -782,7 +699,6 @@ namespace LootVk
     using PFN_MapMemory = std::int32_t(__fastcall*)(void* device, void* memory, std::uint64_t offset, std::uint64_t size, std::uint32_t flags, void** data);
     using PFN_UnmapMemory = void(__fastcall*)(void* device, void* memory);
     using PFN_FlushMappedMemoryRanges = std::int32_t(__fastcall*)(void* device, std::uint32_t count, const VkMappedMemoryRange* ranges);
-    using PFN_InvalidateMappedMemoryRanges = std::int32_t(__fastcall*)(void* device, std::uint32_t count, const VkMappedMemoryRange* ranges);
     using PFN_AllocateDescriptorSets = std::int32_t(__fastcall*)(void* device, const VkDescriptorSetAllocateInfo* info, void** sets);
     using PFN_UpdateDescriptorSets = void(__fastcall*)(void* device, std::uint32_t writeCount, const VkWriteDescriptorSet* writes, std::uint32_t copyCount, const void* copies);
     using PFN_CmdPipelineBarrier = void(__fastcall*)(void* cmd, std::uint32_t srcStage, std::uint32_t dstStage, std::uint32_t dependencyFlags,
@@ -798,16 +714,6 @@ namespace LootVk
     using PFN_CmdSetScissor = void(__fastcall*)(void* cmd, std::uint32_t first, std::uint32_t count, const VkRect2D* scissors);
 
     // instance / device / queue level, offscreen test only
-    using PFN_CreateInstance = std::int32_t(__fastcall*)(const VkInstanceCreateInfo* info, const void* allocator, void** instance);
-    using PFN_DestroyInstance = void(__fastcall*)(void* instance, const void* allocator);
-    using PFN_EnumeratePhysicalDevices = std::int32_t(__fastcall*)(void* instance, std::uint32_t* count, void** devices);
-    using PFN_GetPhysicalDeviceProperties = void(__fastcall*)(void* physicalDevice, void* properties);
-    using PFN_GetPhysicalDeviceMemoryProperties = void(__fastcall*)(void* physicalDevice, void* properties);
-    using PFN_GetPhysicalDeviceQueueFamilyProperties = void(__fastcall*)(void* physicalDevice, std::uint32_t* count, VkQueueFamilyProperties* properties);
-    using PFN_CreateDevice = std::int32_t(__fastcall*)(void* physicalDevice, const VkDeviceCreateInfo* info, const void* allocator, void** device);
-    using PFN_DestroyDevice = void(__fastcall*)(void* device, const void* allocator);
-    using PFN_GetDeviceQueue = void(__fastcall*)(void* device, std::uint32_t family, std::uint32_t index, void** queue);
-    using PFN_DeviceWaitIdle = std::int32_t(__fastcall*)(void* device);
     using PFN_CreateRenderPass = std::int32_t(__fastcall*)(void* device, const VkRenderPassCreateInfo* info, const void* allocator, void** renderPass);
     using PFN_DestroyRenderPass = void(__fastcall*)(void* device, void* renderPass, const void* allocator);
     using PFN_CreateFramebuffer = std::int32_t(__fastcall*)(void* device, const VkFramebufferCreateInfo* info, const void* allocator, void** framebuffer);
@@ -817,11 +723,8 @@ namespace LootVk
     using PFN_AllocateCommandBuffers = std::int32_t(__fastcall*)(void* device, const VkCommandBufferAllocateInfo* info, void** buffers);
     using PFN_BeginCommandBuffer = std::int32_t(__fastcall*)(void* cmd, const VkCommandBufferBeginInfo* info);
     using PFN_EndCommandBuffer = std::int32_t(__fastcall*)(void* cmd);
-    using PFN_ResetCommandBuffer = std::int32_t(__fastcall*)(void* cmd, std::uint32_t flags);
     using PFN_CmdBeginRenderPass = void(__fastcall*)(void* cmd, const VkRenderPassBeginInfo* info, std::uint32_t contents);
     using PFN_CmdEndRenderPass = void(__fastcall*)(void* cmd);
-    using PFN_CmdClearColorImage = void(__fastcall*)(void* cmd, void* image, std::uint32_t layout, const VkClearColorValue* color, std::uint32_t rangeCount, const VkImageSubresourceRange* ranges);
-    using PFN_CmdCopyImageToBuffer = void(__fastcall*)(void* cmd, void* image, std::uint32_t layout, void* buffer, std::uint32_t regionCount, const VkBufferImageCopy* regions);
     using PFN_CreateFence = std::int32_t(__fastcall*)(void* device, const VkFenceCreateInfo* info, const void* allocator, void** fence);
     using PFN_DestroyFence = void(__fastcall*)(void* device, void* fence, const void* allocator);
     using PFN_ResetFences = std::int32_t(__fastcall*)(void* device, std::uint32_t count, void* const* fences);
