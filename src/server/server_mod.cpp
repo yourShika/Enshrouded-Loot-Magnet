@@ -113,15 +113,16 @@ namespace
         return !ObserveOnly(mod) && (mod.settings->State() == SettingsState::kMissing || mod.settings->Rules() != nullptr);
     }
 
-    // Every site and helper, or nothing: a server build that fits only in part is an unknown one. The
-    // client has the same places, so it is told apart by a system that only the client has.
+    // Everything or nothing: a server build that fits only in part is an unknown one, so there may be no
+    // message about a part that is off either. The client has the same places, so it is told apart by a
+    // system that only the client has.
     void Resolve(ServerMod& mod)
     {
         const bool ok = LootEngine::Resolve(mod.config, mod.engine);
         if (!ok && ++mod.resolveTries < kResolveTries)
             return;
         const LootEngine::Status& engine = mod.engine;
-        const bool complete = ok && engine.sitesFound == engine.sitesNeeded && engine.helpersFound == engine.helpersNeeded;
+        const bool complete = ok && engine.sitesFound == engine.sitesNeeded && engine.helpersFound == engine.helpersNeeded && engine.message[0] == 0;
         const bool client = ok && LootPlan::FindNamedSystemDescriptorRva(MinimapImage::CurrentProcessImage(), "client_player_focus") != 0;
         Log(ESL_LOG_INFO, "found " + std::to_string(engine.sitesFound) + " of " + std::to_string(engine.sitesNeeded) + " sites and " +
             std::to_string(engine.helpersFound) + " of " + std::to_string(engine.helpersNeeded) + " helpers");
