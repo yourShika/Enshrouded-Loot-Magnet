@@ -41,8 +41,8 @@ namespace
         return static_cast<std::uint32_t>(g_random % below);
     }
 
-    // Memory between two pages without any access. Data ends exactly at the second one, so that one byte
-    // too far faults; data of whole pages also starts exactly behind the first one.
+    // Memory between two pages without any access. Data ends exactly at the second one (At) or starts
+    // exactly behind the first one (Start), so that one byte too far on that side faults.
     class Guarded
     {
     public:
@@ -55,6 +55,7 @@ namespace
         Guarded(const Guarded&) = delete;
         Guarded& operator=(const Guarded&) = delete;
         std::uint8_t* At(std::size_t size) const { return m_base + 4096 + m_pages - size; }
+        std::uint8_t* Start() const { return m_base + 4096; }
 
     private:
         std::size_t m_pages;
@@ -151,15 +152,16 @@ namespace
             const Sample& s = *small[i % small.size()];
             Bytes data = s.packed;
             Damage(data);
-            std::uint8_t* const at = in.At(data.size());
+            const bool front = Random(2) != 0;           // guard the start or the end of both buffers
+            std::uint8_t* const at = front ? in.Start() : in.At(data.size());
             if (!data.empty())
                 std::memcpy(at, data.data(), data.size());
-            Count(tally, Decode(at, data.size(), out.At(s.raw.size()), s.raw.size()));
+            Count(tally, Decode(at, data.size(), front ? out.Start() : out.At(s.raw.size()), s.raw.size()));
         }
         std::printf("damaged input: %d inputs, %d refused, %d decoded to something, %d faults, %lu ms\n", kInputs, tally.refused, tally.decoded, tally.faults, GetTickCount() - start);
         Check(tally.faults == 0 && tally.refused > kInputs / 2, "100000 damaged inputs: no fault, no access outside the buffers");
         // The harness itself: one byte too far must be seen.
-        Check(Decode(in.At(0), 5, out.At(1), 1) == -1, "the guard page works");
+        Check(Decode(in.At(0), 5, out.At(1), 1) == -1 && Decode(in.Start() - 5, 5, out.At(1), 1) == -1, "the guard pages work");
     }
 
     // ------------------------------------------------------------------ a made-up game folder
