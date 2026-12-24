@@ -371,7 +371,8 @@ namespace
         const int pipelines = g_device.Count(FakeVk::kCreateGraphicsPipelines);
         LootOverlay_OnDevice(other, &memory, sizeof(memory));
         NewSwapchain();
-        Check(Present().drawn && g_device.OwnObjects() == one, "resize after it appeared: the old renderer is freed (" + std::to_string(g_device.OwnObjects()) + " of " + std::to_string(one) + " objects)");
+        const bool drawn = Present().drawn;
+        Check(drawn && g_device.OwnObjects() == one, "resize after it appeared: the old renderer is freed (" + std::to_string(g_device.OwnObjects()) + " of " + std::to_string(one) + " objects)");
 
         const VkSwapchainCreateInfoKHR info = SwapchainInfo();
         LootOverlay_OnSwapchain(other, &info, otherSwapchain);
