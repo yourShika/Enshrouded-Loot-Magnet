@@ -1,7 +1,7 @@
 #pragma once
 
 // Draws the loot menu into the game's swapchain image, right before the present. loot_layer.dll calls
-// the four LootOverlay_* exports (overlay_host.cpp). Rules (analysis contract 7.1):
+// the LootOverlay_* exports (overlay_host.cpp). Rules (analysis contract 7.1):
 //   - Closed menu: one atomic load, then the next present. No Vulkan object exists before the menu
 //     opened for the first time, and the present thread never touches a file.
 //   - A drawn frame waits on every semaphore of the present info and hands on exactly one of its own;

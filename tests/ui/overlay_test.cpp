@@ -3,8 +3,10 @@
 // function failing, crashing or missing. No GPU, no Vulkan loader, no visible window.
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 #include "fake_vulkan.h"
 #include "menu/loot_menu.h"
@@ -15,6 +17,7 @@ extern "C" std::int32_t LootOverlay_OnPresent(void* queue, std::uint32_t family,
 extern "C" void LootOverlay_OnSwapchain(void* device, const void* createInfo, void* swapchain);
 extern "C" void LootOverlay_OnSwapchainImages(void* device, void* swapchain, std::uint32_t* count, void* images, std::int32_t result);
 extern "C" void LootOverlay_OnDevice(void* device, const void* memoryProperties, std::uint32_t size);
+extern "C" void LootOverlay_OnDeviceDestroyed(void* device);
 
 namespace
 {
@@ -400,6 +403,107 @@ namespace
         CloseMenu();
     }
 
+    // The layer says so right before vkDestroyDevice: nothing of ours may stay on the device, and no
+    // record of it.
+    void TestDeviceDestroyed()
+    {
+        std::printf("destroyed devices\n");
+        void* const other = reinterpret_cast<void*>(0xD8);
+        void* const otherSwapchain = reinterpret_cast<void*>(0x9C);
+        const VkPhysicalDeviceMemoryProperties memory{};
+        const VkSwapchainCreateInfoKHR info = SwapchainInfo();
+        const auto report = [&] {
+            LootOverlay_OnDevice(kDevice, &memory, sizeof(memory));
+            NewSwapchain();
+        };
+        g_device.~Device();
+        new (&g_device) FakeVk::Device();
+        LootOverlay_OnDevice(other, &memory, sizeof(memory));   // the objects of the last test belong to dead devices
+        LootOverlay_OnSwapchain(other, &info, otherSwapchain);
+        report();
+        g_presented = otherSwapchain;
+        Check(OpenMenu() && Present().drawn, "drawn on the second device");
+        const std::size_t one = g_device.OwnObjects();
+        g_presented = kSwapchain;
+        g_device.gpuBusy = true;
+        Check(Present().drawn && Present().drawn && g_device.OwnObjects() == 2 * one, "drawn on the first one, the GPU still works on it");
+        const int waits = g_device.Count(FakeVk::kWaitForFences);
+        LootOverlay_OnDeviceDestroyed(kDevice);
+        g_device.gpuBusy = false;
+        Check(g_device.Count(FakeVk::kWaitForFences) == waits + 1 && g_device.OwnObjects() == one,
+            "first device: waited for our frames, then all is freed (" + std::to_string(g_device.OwnObjects()) + " of " + std::to_string(one) + " objects left)");
+        const int calls = g_device.calls;
+        LootOverlay_OnDeviceDestroyed(kDevice);
+        LootOverlay_OnDeviceDestroyed(nullptr);
+        Check(g_device.calls == calls, "a second notice changes nothing");
+        g_presented = otherSwapchain;
+        Check(LootOverlay::CanDraw() && Present().drawn, "the second device still draws");
+        LootOverlay_OnDeviceDestroyed(other);
+        Check(g_device.OwnObjects() == 0 && !LootOverlay::CanDraw(), "second device: nothing is left, and there is nothing to draw on");
+        Tick();
+        Check(!LootMenu::IsOpen() && !OpenMenu(), "the menu closes and stays closed");
+        g_presented = kSwapchain;
+        NoViolations("destroyed devices");
+
+        // A wait that fails: the objects may still be in use, so they are left alone. A new device can have the same handle.
+        report();
+        Check(OpenMenu() && Present().drawn, "a new device draws");
+        g_device.injectFn = FakeVk::kWaitForFences;
+        g_device.inject = Inject::Error;
+        LootOverlay_OnDeviceDestroyed(kDevice);
+        g_device.injectFn = -1;
+        g_device.inject = Inject::None;
+        const int left = g_device.calls;
+        Check(g_device.OwnObjects() == one && !LootOverlay::CanDraw(), "failed wait: no object is touched, the records go");
+        Tick();
+        Check(!LootMenu::IsOpen(), "the menu closes");
+        report();
+        Check(g_device.calls == left && OpenMenu() && Present().drawn && g_device.OwnObjects() == 2 * one, "the next device with this handle has its own objects");
+        CloseMenu();
+        NoViolations("destroyed devices, failed wait");
+    }
+
+    std::thread g_late;
+    std::atomic<int> g_lateNext{ 0 };
+    std::int32_t __fastcall LateNext(void*, const VkPresentInfoKHR*)
+    {
+        ++g_lateNext;
+        return VK_SUCCESS;
+    }
+
+    // Switched off while a second present already waits for the renderer: it must not build a new one.
+    void TestSwitchedOff()
+    {
+        std::printf("switched off during a present\n");
+        NewSwapchain();
+        Check(OpenMenu() && Present().drawn, "drawn");
+        static VkPresentInfoKHR info;
+        static const std::uint32_t image = 0;
+        info = VkPresentInfoKHR{};
+        info.swapchainCount = 1;
+        info.pSwapchains = &g_presented;
+        info.pImageIndices = &image;
+        const auto present = [] { LootOverlay_OnPresent(kQueue, kFamily, kDevice, &info, reinterpret_cast<void*>(&LateNext)); };
+        const int pipelines = g_device.Count(FakeVk::kCreateGraphicsPipelines);
+        const std::size_t submits = g_device.submits.size();
+        g_device.hookFn = FakeVk::kBeginCommandBuffer;   // the first present has the renderer now
+        g_device.hook = [] {
+            g_late = std::thread([] { LootOverlay_OnPresent(kQueue, kFamily, kDevice, &info, reinterpret_cast<void*>(&LateNext)); });
+            Sleep(200);                                  // it found the menu open and waits for the renderer
+            NewSwapchain();
+            LootMenu::Shutdown();
+        };
+        present();
+        g_late.join();
+        Check(g_lateNext == 2 && !LootMenu::IsOpen(), "both presents went on");
+        Check(g_device.Count(FakeVk::kCreateGraphicsPipelines) == pipelines && g_device.submits.size() == submits, "no new renderer, no submit");
+        const int calls = g_device.calls;
+        present();
+        Check(g_device.calls == calls, "and no Vulkan call afterwards");
+        LootOverlay_OnDeviceDestroyed(kDevice);
+        NoViolations("switched off");
+    }
+
     // One failure in one function. Before it: a renderer with submitted frames. The new swapchain makes
     // the overlay free that one and build another, so every function of the list is reached.
     void FailOnce(int fn, Inject inject)
@@ -481,7 +585,8 @@ int main()
     TestOutputs();
     TestDroppedFrame();
     TestTwoDevices();
+    TestDeviceDestroyed();
     TestFailures();
-    LootMenu::Shutdown();
+    TestSwitchedOff();                                   // switches the menu off for good
     return Test::Finish("overlay_test");
 }

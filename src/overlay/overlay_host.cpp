@@ -54,7 +54,7 @@ namespace LootOverlay
             std::uint32_t epoch = 0;                        // ++ with every report: a new device can get the handle of a dead one
             VkPhysicalDeviceMemoryProperties memoryProperties;
         };
-        std::vector<Device> g_devices;                      // nobody reports the end of a device
+        std::vector<Device> g_devices;                      // until LootOverlay_OnDeviceDestroyed
         std::vector<std::string> g_pendingLog;
 
         void RememberSwapchain(void* device, const VkSwapchainCreateInfoKHR& info, void* handle)
@@ -198,6 +198,26 @@ namespace LootOverlay
                 Require(old->api.queueWaitIdle(queue), "vkQueueWaitIdle");   // the presents that wait on our semaphores
             }
             DestroyObjects(*old);
+        }
+
+        // The game destroys the device right after this. Everything of ours on it goes first, then the
+        // records: the driver may give the handles to new objects.
+        void ForgetDevice(void* handle)
+        {
+            {
+                std::lock_guard<std::mutex> lock(g_renderMutex);
+                const auto found = RendererOf(handle);
+                if (found != g_renderers.end())
+                {
+                    try { Retire((*found)->queue, FindDevice(handle)); }
+                    catch (...) {}                          // the objects are left alone
+                }
+            }
+            std::lock_guard<std::mutex> lock(g_recordMutex);
+            g_swapchains.erase(std::remove_if(g_swapchains.begin(), g_swapchains.end(),
+                [&](const Swapchain& known) { return known.device == handle; }), g_swapchains.end());
+            g_devices.erase(std::remove_if(g_devices.begin(), g_devices.end(),
+                [&](const Device& known) { return known.handle == handle; }), g_devices.end());
         }
 
         void* CreateRenderPass(const Renderer& r, std::uint32_t format)
@@ -367,6 +387,8 @@ namespace LootOverlay
                 return false;
 
             std::lock_guard<std::mutex> lock(g_renderMutex);
+            if (!LootMenu::IsOpen())
+                return false;                               // closed or switched off while this present waited
             Swapchain target;
             if (!FindSwapchain(present.pSwapchains[0], target) || target.output == LootColor::Output::Off)
                 return false;
@@ -499,5 +521,14 @@ extern "C" __declspec(dllexport) void LootOverlay_OnDevice(void* device, const v
     if (memoryProperties == nullptr || size != sizeof(LootVk::VkPhysicalDeviceMemoryProperties))
         return;
     try { LootOverlay::RememberDevice(device, *static_cast<const LootVk::VkPhysicalDeviceMemoryProperties*>(memoryProperties)); }
+    catch (...) {}
+}
+
+// Optional (newer loot_layer.dll): right before vkDestroyDevice.
+extern "C" __declspec(dllexport) void LootOverlay_OnDeviceDestroyed(void* device)
+{
+    if (device == nullptr)
+        return;
+    try { LootOverlay::ForgetDevice(device); }
     catch (...) {}
 }

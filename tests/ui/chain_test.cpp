@@ -38,6 +38,8 @@ namespace
         void* g_swapchain = nullptr;
         VkResult g_createResult = 0, g_presentResult = 0;
         int g_presents = 0;
+        int g_destroyedDevices = 0, g_destroyedSwapchains = 0;
+        std::size_t g_objectsAtDestroy = 0;                 // of both overlays, when the device goes
         Present g_last;
 
         // A new instance and device with new addresses, as after a restart of the renderer.
@@ -73,8 +75,23 @@ namespace
                 FakeVk::g_device.Wait(g_last.pWaitSemaphores[i], "vkQueuePresentKHR");
             return g_presentResult;
         }
+        void DestroySwapchain(void*, void* swapchain, const void* allocator)
+        {
+            ++g_destroyedSwapchains;
+            if (swapchain != g_swapchain || allocator != &g_presents)
+                FakeVk::g_device.Violation("another swapchain is destroyed");
+        }
+        void DestroyDevice(void* device, const void* allocator)
+        {
+            ++g_destroyedDevices;
+            g_objectsAtDestroy = FakeVk::g_device.OwnObjects();
+            if (device != g_device || allocator != &g_presents)
+                FakeVk::g_device.Violation("another device is destroyed");
+        }
         PFN_vkVoidFunction GetDeviceProcAddr(void* device, const char* name)
         {
+            if (std::strcmp(name, "vkDestroyDevice") == 0) return Erase(&DestroyDevice);
+            if (std::strcmp(name, "vkDestroySwapchainKHR") == 0) return Erase(&DestroySwapchain);
             if (std::strcmp(name, "vkGetDeviceQueue") == 0) return Erase(&GetDeviceQueue);
             if (std::strcmp(name, "vkGetDeviceQueue2") == 0) return Erase(&GetDeviceQueue2);
             if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) return Erase(&CreateSwapchain);
@@ -218,6 +235,16 @@ namespace
         return reinterpret_cast<PFN_vkCreateSwapchainKHR>(g_top(Driver::g_device, "vkCreateSwapchainKHR"))(Driver::g_device, &info, nullptr, &swapchain);
     }
 
+    void DestroySwapchain()
+    {
+        reinterpret_cast<void (*)(void*, void*, const void*)>(g_top(Driver::g_device, "vkDestroySwapchainKHR"))(Driver::g_device, Driver::g_swapchain, &Driver::g_presents);
+    }
+
+    void DestroyDevice()
+    {
+        reinterpret_cast<void (*)(void*, const void*)>(g_top(Driver::g_device, "vkDestroyDevice"))(Driver::g_device, &Driver::g_presents);
+    }
+
     void AskForImages(int times)
     {
         const auto get = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(g_top(Driver::g_device, "vkGetSwapchainImagesKHR"));
@@ -317,8 +344,9 @@ namespace
             AskForImages(1);
             Check(Frame(2, "pass-through") == 0, "nothing drawn");
             Check(g_onPresent == nullptr && FakeVk::g_device.Count(FakeVk::kQueueSubmit) == 0, "the layer only passes everything on");
+            DestroySwapchain();
+            DestroyDevice();
         }
-        g_swapchains.clear();
     }
 
     void TestOrder(const std::vector<LayerEntry>& layers, const std::string& order, bool lateMod)
@@ -377,6 +405,50 @@ namespace
         CreateSwapchain(CreateInfo(44, 0, Driver::g_swapchain), 0x800);
         Check(PressMenuKey(VK_F9) && Frame(1, order + ", next swapchain") == 2, order + ": back on the next swapchain");
         PressMenuKey(VK_ESCAPE);
+        DestroySwapchain();
+        DestroyDevice();
+    }
+
+    // A renderer restart without oldSwapchain: the game destroys everything and starts again.
+    void TestDestroyed(const std::vector<LayerEntry>& layers, const std::string& order)
+    {
+        std::printf("destroyed device, %s\n", order.c_str());
+        const auto noRecords = [] { return g_devices.empty() && g_swapchains.empty() && g_queueFamilies.empty(); };
+        CreateChain(layers);
+        CreateSwapchain(CreateInfo(44, 0), 0xA00);
+        Other::g_draws = true;
+        Check(PressMenuKey(VK_F9) && Frame(1, order + ", both draw") == 2, order + ": both draw");
+        int devices = Driver::g_destroyedDevices, swapchains = Driver::g_destroyedSwapchains;
+        DestroySwapchain();
+        Check(Driver::g_destroyedSwapchains == swapchains + 1 && g_swapchains.empty() && !g_devices.empty(), order + ": the swapchain is destroyed once, its record goes");
+        DestroyDevice();
+        Check(Driver::g_destroyedDevices == devices + 1 && noRecords(), order + ": the device is destroyed once, no record stays");
+        Check(Driver::g_objectsAtDestroy == Other::g_semaphores.size(), order + ": the menu has nothing left on it (" +
+            std::to_string(Driver::g_objectsAtDestroy) + " objects, " + std::to_string(Other::g_semaphores.size()) + " are the neighbour's)");
+        Check(!g_mod.tick() && !PressMenuKey(VK_F9), order + ": without a device the menu closes and does not open");
+        Check(FakeVk::g_device.violations.empty(), order + ": no rule broken");
+
+        // The mod loads only now, after two devices of which one is gone.
+        g_modResolved = false;
+        g_onPresent = nullptr;
+        g_onSwapchain = nullptr;
+        g_onSwapchainImages = nullptr;
+        g_onDevice = nullptr;
+        g_modResolving = true;                              // no lookup before the mod "is there"
+        CreateChain(layers);
+        CreateSwapchain(CreateInfo(44, 0), 0xB00);
+        devices = Driver::g_destroyedDevices;
+        DestroyDevice();
+        Check(Driver::g_destroyedDevices == devices + 1 && noRecords(), order + ": destroyed before the mod loads, no record stays");
+        g_modResolving = false;
+        g_lastModLookupTick = 0;
+        CreateChain(layers);
+        Check(g_modResolved && !PressMenuKey(VK_F9), order + ": the mod loads later: it hears nothing of the dead swapchain");
+        CreateSwapchain(CreateInfo(44, 0), 0xC00);
+        Check(PressMenuKey(VK_F9) && Frame(1, order + ", after the restart") == 2, order + ": the new swapchain draws");
+        PressMenuKey(VK_ESCAPE);
+        DestroySwapchain();
+        DestroyDevice();
     }
 
     // What the layer hands to the mod, with callbacks of the test in the place of the mod's.
@@ -446,6 +518,8 @@ int main()
     TestWithoutMod();
     TestOrder({ kLoot, kOther }, "game > loot > other > driver", true);
     TestOrder({ kOther, kLoot }, "game > other > loot > driver", false);
+    TestDestroyed({ kLoot, kOther }, "game > loot > other > driver");
+    TestDestroyed({ kOther, kLoot }, "game > other > loot > driver");
     if (g_mod.stop != nullptr)
         g_mod.stop();
     TestHandover();

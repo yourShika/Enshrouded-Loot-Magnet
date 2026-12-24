@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -26,9 +27,11 @@ namespace
     using PFN_vkGetDeviceProcAddr = PFN_vkVoidFunction (*)(void* device, const char* name);
     using PFN_vkCreateInstance = VkResult (*)(const void* createInfo, const void* allocator, void** instance);
     using PFN_vkCreateDevice = VkResult (*)(void* physicalDevice, const void* createInfo, const void* allocator, void** device);
+    using PFN_vkDestroyDevice = void (*)(void* device, const void* allocator);
     using PFN_vkGetDeviceQueue = void (*)(void* device, std::uint32_t family, std::uint32_t index, void** queue);
     using PFN_vkGetDeviceQueue2 = void (*)(void* device, const void* queueInfo, void** queue);
     using PFN_vkCreateSwapchainKHR = VkResult (*)(void* device, const void* createInfo, const void* allocator, void** swapchain);
+    using PFN_vkDestroySwapchainKHR = void (*)(void* device, void* swapchain, const void* allocator);
     using PFN_vkGetSwapchainImagesKHR = VkResult (*)(void* device, void* swapchain, std::uint32_t* count, void* images);
     using PFN_vkQueuePresentKHR = VkResult (*)(void* queue, const void* presentInfo);
     using PFN_vkGetPhysicalDeviceMemoryProperties = void (*)(void* physicalDevice, void* properties);
@@ -133,6 +136,7 @@ namespace
     using OnSwapchainFn = void (*)(void* device, const void* createInfo, void* swapchain);
     using OnSwapchainImagesFn = void (*)(void* device, void* swapchain, std::uint32_t* count, void* images, VkResult result);
     using OnDeviceFn = void (*)(void* device, const void* memoryProperties, std::uint32_t size);
+    using OnDeviceDestroyedFn = void (*)(void* device);
 
     // Same layout as VkPhysicalDeviceMemoryProperties (520 bytes).
     struct MemoryProperties
@@ -154,9 +158,11 @@ namespace
     {
         void* device = nullptr;
         PFN_vkGetDeviceProcAddr nextGetDeviceProcAddr = nullptr;
+        PFN_vkDestroyDevice nextDestroyDevice = nullptr;
         PFN_vkGetDeviceQueue nextGetDeviceQueue = nullptr;
         PFN_vkGetDeviceQueue2 nextGetDeviceQueue2 = nullptr;
         PFN_vkCreateSwapchainKHR nextCreateSwapchain = nullptr;
+        PFN_vkDestroySwapchainKHR nextDestroySwapchain = nullptr;
         PFN_vkGetSwapchainImagesKHR nextGetSwapchainImages = nullptr;
         PFN_vkQueuePresentKHR nextQueuePresent = nullptr;
         bool hasMemoryProperties = false;
@@ -182,10 +188,11 @@ namespace
     bool g_modResolved = false;
     bool g_modResolving = false;                 // one thread is delivering the earlier records
     DWORD g_lastModLookupTick = 0;
-    OnPresentFn g_onPresent = nullptr;           // all four are set together, never cleared: the mod pins itself
+    OnPresentFn g_onPresent = nullptr;           // all are set together, never cleared: the mod pins itself
     OnSwapchainFn g_onSwapchain = nullptr;
     OnSwapchainImagesFn g_onSwapchainImages = nullptr;
     OnDeviceFn g_onDevice = nullptr;
+    OnDeviceDestroyedFn g_onDeviceDestroyed = nullptr; // optional: an older mod does not export it
 
     void* DispatchKey(void* handle)
     {
@@ -201,7 +208,8 @@ namespace
     // Looks the mod up lazily (it may load after the device exists), at most once a second, and gives
     // it every device and swapchain created before. Call it without g_mutex. The callbacks become
     // visible to the other threads only after the mod has the newest records, so an old record can
-    // never overwrite a newer one.
+    // never overwrite a newer one. A device that goes away meanwhile needs no word to the mod: without
+    // a present the mod has made nothing on it.
     void ResolveMod()
     {
         {
@@ -219,6 +227,7 @@ namespace
         const auto onSwapchain = reinterpret_cast<OnSwapchainFn>(find("LootOverlay_OnSwapchain"));
         const auto onImages = reinterpret_cast<OnSwapchainImagesFn>(find("LootOverlay_OnSwapchainImages"));
         const auto onDevice = reinterpret_cast<OnDeviceFn>(find("LootOverlay_OnDevice"));
+        const auto onDeviceDestroyed = reinterpret_cast<OnDeviceDestroyedFn>(find("LootOverlay_OnDeviceDestroyed"));
         if (onPresent == nullptr || onSwapchain == nullptr || onImages == nullptr || onDevice == nullptr)
         {
             std::lock_guard<std::mutex> lock(g_mutex);
@@ -240,6 +249,7 @@ namespace
                     g_onSwapchain = onSwapchain;
                     g_onSwapchainImages = onImages;
                     g_onDevice = onDevice;
+                    g_onDeviceDestroyed = onDeviceDestroyed;
                     g_modResolved = true;
                     g_modResolving = false;
                     return;
@@ -332,9 +342,11 @@ namespace
         DeviceData data;
         data.device = *device;
         data.nextGetDeviceProcAddr = nextGdpa;
+        data.nextDestroyDevice = LoadDeviceFn<PFN_vkDestroyDevice>(nextGdpa, *device, "vkDestroyDevice");
         data.nextGetDeviceQueue = LoadDeviceFn<PFN_vkGetDeviceQueue>(nextGdpa, *device, "vkGetDeviceQueue");
         data.nextGetDeviceQueue2 = LoadDeviceFn<PFN_vkGetDeviceQueue2>(nextGdpa, *device, "vkGetDeviceQueue2");
         data.nextCreateSwapchain = LoadDeviceFn<PFN_vkCreateSwapchainKHR>(nextGdpa, *device, "vkCreateSwapchainKHR");
+        data.nextDestroySwapchain = LoadDeviceFn<PFN_vkDestroySwapchainKHR>(nextGdpa, *device, "vkDestroySwapchainKHR");
         data.nextGetSwapchainImages = LoadDeviceFn<PFN_vkGetSwapchainImagesKHR>(nextGdpa, *device, "vkGetSwapchainImagesKHR");
         data.nextQueuePresent = LoadDeviceFn<PFN_vkQueuePresentKHR>(nextGdpa, *device, "vkQueuePresentKHR");
 
@@ -374,6 +386,31 @@ namespace
         else
             ResolveMod();
         return result;
+    }
+
+    void LayerDestroyDevice(void* device, const void* allocator)
+    {
+        PFN_vkDestroyDevice next = nullptr;
+        OnDeviceDestroyedFn notify = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            DeviceData* data = FindDeviceLocked(device);
+            if (data == nullptr)
+                return;                          // also VK_NULL_HANDLE, which is allowed
+            next = data->nextDestroyDevice;
+            notify = g_onDeviceDestroyed;
+            // Before the handles are free: another thread may get the same ones for new objects.
+            g_devices.erase(DispatchKey(device));
+            for (auto it = g_swapchains.begin(); it != g_swapchains.end();)
+                it = it->device == device ? g_swapchains.erase(it) : it + 1;
+            for (auto it = g_queueFamilies.begin(); it != g_queueFamilies.end();)
+                it = DispatchKey(it->first) == DispatchKey(device) ? g_queueFamilies.erase(it) : std::next(it);
+            ++g_recordVersion;
+        }
+        if (notify != nullptr)
+            notify(device);                      // the mod destroys what it made on this device
+        if (next != nullptr)
+            next(device, allocator);
     }
 
     void LayerGetDeviceQueue(void* device, std::uint32_t family, std::uint32_t index, void** queue)
@@ -453,6 +490,21 @@ namespace
         return result;
     }
 
+    void LayerDestroySwapchain(void* device, void* swapchain, const void* allocator)
+    {
+        PFN_vkDestroySwapchainKHR next = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (DeviceData* data = FindDeviceLocked(device))
+                next = data->nextDestroySwapchain;
+            for (auto it = g_swapchains.begin(); it != g_swapchains.end();)
+                it = it->swapchain == swapchain ? g_swapchains.erase(it) : it + 1;
+            ++g_recordVersion;
+        }
+        if (next != nullptr)
+            next(device, swapchain, allocator);
+    }
+
     VkResult LayerGetSwapchainImages(void* device, void* swapchain, std::uint32_t* count, void* images)
     {
         PFN_vkGetSwapchainImagesKHR next = nullptr;
@@ -503,12 +555,16 @@ namespace
     {
         if (std::strcmp(name, "vkGetDeviceProcAddr") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(&LayerGetDeviceProcAddr);
+        if (std::strcmp(name, "vkDestroyDevice") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(&LayerDestroyDevice);
         if (std::strcmp(name, "vkGetDeviceQueue") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(&LayerGetDeviceQueue);
         if (std::strcmp(name, "vkGetDeviceQueue2") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(&LayerGetDeviceQueue2);
         if (std::strcmp(name, "vkCreateSwapchainKHR") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(&LayerCreateSwapchain);
+        if (std::strcmp(name, "vkDestroySwapchainKHR") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(&LayerDestroySwapchain);
         if (std::strcmp(name, "vkGetSwapchainImagesKHR") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(&LayerGetSwapchainImages);
         if (std::strcmp(name, "vkQueuePresentKHR") == 0)

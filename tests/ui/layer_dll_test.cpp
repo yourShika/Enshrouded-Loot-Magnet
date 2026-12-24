@@ -72,7 +72,8 @@ int wmain(int argc, wchar_t** argv)
         Check(negotiate(&info) == 0 && info.version == 2 && info.getInstanceProcAddr != nullptr && info.getDeviceProcAddr != nullptr && info.getPhysicalDeviceProcAddr == nullptr,
             "negotiates interface version 2");
         Check(info.getInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr && info.getInstanceProcAddr(nullptr, "vkCreateDevice") != nullptr &&
-            info.getInstanceProcAddr(nullptr, "vkUnknown") == nullptr && info.getDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr, "hooks what it needs, nothing else");
+            info.getInstanceProcAddr(nullptr, "vkUnknown") == nullptr && info.getDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr &&
+            info.getDeviceProcAddr(nullptr, "vkDestroyDevice") != nullptr && info.getDeviceProcAddr(nullptr, "vkDestroySwapchainKHR") != nullptr, "hooks what it needs, nothing else");
         info.version = 1;
         Check(negotiate(&info) != 0, "an older loader interface is refused");
     }
