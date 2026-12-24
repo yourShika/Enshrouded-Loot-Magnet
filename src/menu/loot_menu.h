@@ -99,10 +99,10 @@ namespace LootMenu
         ExclusionPage& Exclusions() { return m_exclusions; }
         const ExclusionPage& Exclusions() const { return m_exclusions; }
         std::uint32_t SkippedSources() const { return static_cast<std::uint32_t>(m_snap.skipped); }
-        // Which keys the open menu owns right now.
-        GameInput::Mode KeyMode() const
+        // Which keys the menu owns right now.
+        GameInput::Mode KeyMode(bool canOpen) const
         {
-            return !m_open ? GameInput::Mode::Closed : m_page == Page::Exclusions ? GameInput::Mode::Search : GameInput::Mode::Menu;
+            return !m_open ? (canOpen ? GameInput::Mode::Closed : GameInput::Mode::Blocked) : m_page == Page::Exclusions ? GameInput::Mode::Search : GameInput::Mode::Menu;
         }
         int Selected() const { return m_selected; }
         void SetInputKind(InputKind kind) { m_input = kind; }

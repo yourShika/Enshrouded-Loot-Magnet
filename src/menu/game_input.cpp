@@ -10,7 +10,7 @@ namespace GameInput
         std::atomic<WNDPROC> g_original{ nullptr };
         std::atomic<HWND> g_window{ nullptr };
         std::atomic<bool> g_installed{ false };
-        std::atomic<Mode> g_mode{ Mode::Closed };
+        std::atomic<Mode> g_mode{ Mode::Blocked };
         std::atomic<bool> g_focusLost{ false };
 
         constexpr std::uint32_t kRingSize = 64;
@@ -75,7 +75,7 @@ namespace GameInput
             case WM_INPUT:
                 // Raw data is read only while the menu is open, or while a swallowed raw key-down
                 // still waits for its key-up (right after closing).
-                if (mode != Mode::Closed || g_filter.RawHeldAny())
+                if (IsOpen(mode) || g_filter.RawHeldAny())
                 {
                     std::uint32_t vk = 0;
                     bool keyUp = false;
@@ -89,6 +89,11 @@ namespace GameInput
             case WM_ACTIVATEAPP:
                 if (wParam == FALSE)
                     OnFocusLost();
+                break;
+            case WM_NCDESTROY:                           // the last message of this window
+                OnFocusLost();
+                g_window.store(nullptr);
+                g_installed.store(false);
                 break;
             default:
                 break;
@@ -117,11 +122,11 @@ namespace GameInput
 
     bool IsMenuKey(std::uint32_t vk, std::uint32_t openVk, Mode mode)
     {
-        if (vk == 0)
+        if (vk == 0 || mode == Mode::Blocked)
             return false;
         if (vk == openVk)
             return true;
-        if (mode == Mode::Closed)
+        if (!IsOpen(mode))
             return false;
         switch (vk)
         {
@@ -138,6 +143,11 @@ namespace GameInput
     bool IsTextKey(std::uint32_t vk)
     {
         return (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == VK_SPACE;
+    }
+
+    bool IsPageKey(std::uint32_t vk)
+    {
+        return vk == VK_BACK || vk == VK_DELETE || vk == VK_PRIOR || vk == VK_NEXT;
     }
 
     bool IsRepeatKey(std::uint32_t vk)
@@ -158,7 +168,8 @@ namespace GameInput
             if (Test(m_held, vk))
             {
                 result.swallow = true;
-                if (mode != Mode::Closed && IsRepeatKey(vk))
+                // Holding the menu key must not close the menu it has just opened.
+                if (IsOpen(mode) && IsRepeatKey(vk) && (vk != m_openVk.load() || mode == Mode::Search))
                     result.pressVk = vk;
                 m_lastSwallowedScan = scan;
             }
@@ -176,6 +187,8 @@ namespace GameInput
         {
             Set(m_passed, vk, true);
             m_lastSwallowedScan = 0xFFFFFFFFu;
+            if (vk == m_openVk.load())
+                result.pressVk = vk;
         }
         return result;
     }
@@ -258,18 +271,21 @@ namespace GameInput
         const LONG_PTR current = GetWindowLongPtrW(context.found, GWLP_WNDPROC);
         if (current == 0)
             return InstallResult::Failed;
+        // The same for the two marks, which WM_NCDESTROY takes back.
         g_original.store(reinterpret_cast<WNDPROC>(current), std::memory_order_release);
+        g_window.store(context.found);
+        g_installed.store(true);
         SetLastError(0);
         const LONG_PTR previous = SetWindowLongPtrW(context.found, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&SubclassProc));
         if (previous == 0 && GetLastError() != 0)
         {
+            g_installed.store(false);
+            g_window.store(nullptr);
             g_original.store(nullptr);
             return InstallResult::Failed;
         }
         if (previous != current)
             g_original.store(reinterpret_cast<WNDPROC>(previous), std::memory_order_release);
-        g_window.store(context.found);
-        g_installed.store(true);
         return InstallResult::Installed;
     }
 
@@ -292,7 +308,7 @@ namespace GameInput
             g_window.store(nullptr);
         }
         // Otherwise someone subclassed after us: stay in the chain (the module is pinned).
-        g_mode.store(Mode::Closed);
+        g_mode.store(Mode::Blocked);
     }
 
     void SetOpenKey(std::uint32_t vk)

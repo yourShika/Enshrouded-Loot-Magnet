@@ -32,7 +32,7 @@ namespace LootMenu
 
     void MenuCore::HandleKey(std::uint32_t vk, std::uint32_t openVk, std::uint32_t now, bool canOpen, MenuState& state)
     {
-        if (vk == openVk)
+        if (vk == openVk && !(m_open && m_page == Page::Exclusions && GameInput::IsPageKey(vk)))
         {
             if (m_open)
                 Close();
@@ -657,14 +657,6 @@ namespace LootMenu
 
         std::string KeyName(std::uint32_t vk) { return LootConfig::KeyConfigName(vk); }
 
-        void PublishOpenLocked()
-        {
-            const bool open = g_core.IsOpen();
-            GameInput::SetMode(g_core.KeyMode());
-            if (g_isOpen.exchange(open) != open)
-                InterlockedExchange(&State().menuOpen, open ? 1 : 0);
-        }
-
         // nullptr: the menu may open.
         const char* WhyNotOpen()
         {
@@ -673,6 +665,14 @@ namespace LootMenu
                 : State().playerKnown == 0 ? "the own player is not recognised yet"
                 : !g_environment.canDraw ? "the overlay cannot draw (Vulkan layer missing or output not supported)"
                 : nullptr;
+        }
+
+        void PublishOpenLocked()
+        {
+            const bool open = g_core.IsOpen();
+            GameInput::SetMode(g_core.KeyMode(WhyNotOpen() == nullptr));
+            if (g_isOpen.exchange(open) != open)
+                InterlockedExchange(&State().menuOpen, open ? 1 : 0);
         }
 
         // Keys, closing and animation. Both threads, but only the worker may open the menu: that path
@@ -745,6 +745,11 @@ namespace LootMenu
                     g_lateInstallPending = false;
                     Log("input=subclass (window found late)");
                 }
+                else if (!installed && !g_lateInstallPending)
+                {
+                    g_lateInstallPending = true;
+                    Log("the game closed its window: waiting for a new one");
+                }
                 return;
             }
             const std::shared_ptr<const MenuLabels::LabelSet> labels = MenuLabels::Current();
@@ -806,7 +811,9 @@ namespace LootMenu
         if (!GameInput::Installed() && nowMs - g_lastInstallTry >= 1000)
             TryInstall(openVk, nowMs);
         const bool subclass = GameInput::Installed();
-        if (!subclass)
+        if (subclass)
+            g_poller = GameInput::KeyPoller{};           // forgets what was pressed when it was read last
+        else
         {
             const std::uint32_t keys[] = { openVk, VK_NUMPAD8, VK_NUMPAD2, VK_NUMPAD5 };
             g_poller.Poll(keys, 4, environment.foreground, &GetAsyncKeyState, &GameInput::PushPress);

@@ -6,6 +6,8 @@
 #include <cwchar>
 #include <mutex>
 
+#include "menu/game_input.h"
+
 #pragma comment(lib, "gdi32.lib")
 
 namespace MenuLabels
@@ -164,7 +166,7 @@ namespace MenuLabels
         case kStateUnsafe: return L"Nicht sicher \u2013 deaktiviert";
         case kStateError: return L"Fehler (siehe Log)";
         case kStateListPaused: return L"Ausschlussliste besch\u00E4digt - Sammeln pausiert";
-        case kFooterClose: return KeyDisplayName(openVk) + L" Schlie\u00DFen";
+        case kFooterClose: return (GameInput::IsPageKey(openVk) ? L"Esc" : KeyDisplayName(openVk)) + L" Schlie\u00DFen";
         case kFooterSelect: return L"Ausw\u00E4hlen";
         case kFooterToggle: return L"Leertaste Ein/Aus";
         case kFooterTabExclusions: return L"Tab Ausschl\u00FCsse";

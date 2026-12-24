@@ -37,6 +37,9 @@ Tasten gehen weiter an das Spiel, auch F7 und F10 der Minimap sowie Plus und Min
 der Seite „Ausschlüsse“ gehören auch die Buchstaben und Ziffern dem Menü, dort kannst du
 also nicht mit WASD laufen.
 
+Ist das Menü zu, nimmt der Mod nur die Menü-Taste an sich, und auch die nur, wenn sich das
+Menü gerade öffnen lässt. In Fenstern des Spiels mit Mauszeiger bekommt das Spiel sie.
+
 Die Tasten 1 bis 4 schalten nichts mehr direkt um. Umlaute lassen sich im Suchfeld nicht
 eingeben, gefunden werden sie trotzdem (siehe unten).
 
@@ -85,7 +88,8 @@ gelten nach etwa einer Sekunde.
 
 - **Beschädigt:** Der Mod nimmt die letzte gute Kopie (`loot_exclusions.json.bak`) und hebt
   die beschädigte Datei als `.bad` auf. Ist auch die Kopie unbrauchbar, sammelt er **nichts**
-  mehr von selbst, bis du im Menü eine neue Liste anlegst oder die Datei reparierst.
+  mehr von selbst, bis du im Menü eine neue Liste anlegst oder die Datei reparierst. Eine
+  Datei über 1 MB gilt auch als beschädigt.
 - **Leeren:** Nimm dafür „Liste zurücksetzen“. Löschst du nur die Datei, kommt die Liste aus
   der Kopie zurück.
 - **Kein Speicherplatz:** Die Änderung gilt trotzdem. Der Mod versucht alle 10 Sekunden, sie
@@ -116,6 +120,8 @@ angelegt. Änderungen gelten nach etwa einer Sekunde, ohne Neustart.
 - **`menu_key`**: `F2` bis `F11`, `F13` bis `F24`, `Insert`, `Delete`, `Home`, `End`,
   `PageUp`, `PageDown` oder `Backspace`. `F1`, `F12` und Num `*` sind nicht erlaubt.
   `F7` und `F10` gehen, gehören aber auch der Minimap; im Log steht dann ein Hinweis.
+  `Delete`, `PageUp`, `PageDown` und `Backspace` haben auf der Seite „Ausschlüsse“ schon eine
+  Aufgabe. Ist eine davon deine Menü-Taste, schließt dort nur **Esc** das Menü.
 - **`position`**: `left-center` (Standard), `left-top`, `left-bottom`, `center` oder
   `right-center`.
 

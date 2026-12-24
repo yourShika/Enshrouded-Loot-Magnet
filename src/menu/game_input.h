@@ -20,15 +20,20 @@ namespace GameInput
 {
     enum class Mode : std::uint8_t
     {
-        Closed = 0,                                  // only the menu key is swallowed
-        Menu = 1,
-        Search = 2,                                  // the search field takes letters and digits too
+        Blocked,                                     // closed and not able to open: nothing is swallowed
+        Closed,                                      // only the menu key is swallowed
+        Menu,
+        Search,                                      // the search field takes letters and digits too
     };
+    constexpr bool IsOpen(Mode mode) { return mode >= Mode::Menu; }
 
     // The keys the menu owns in `mode`.
     bool IsMenuKey(std::uint32_t vk, std::uint32_t openVk, Mode mode);
     // Letters, digits and space: the only keys that become search text.
     bool IsTextKey(std::uint32_t vk);
+    // Keys that can be the menu key but have a job of their own on the page "Ausschluesse". There they do
+    // that job, and Esc closes the menu.
+    bool IsPageKey(std::uint32_t vk);
     // Auto-repeat (lParam bit 30) counts as a new press only for these keys.
     bool IsRepeatKey(std::uint32_t vk);
 
@@ -46,7 +51,8 @@ namespace GameInput
         std::uint32_t OpenKey() const { return m_openVk.load(); }
 
         // WM_KEYDOWN / WM_SYSKEYDOWN. A key that went down while the game still got it (held
-        // before the menu opened) keeps going to the game, repeats included, so it cannot stick.
+        // before the menu opened) keeps going to the game, repeats included, so it cannot stick. The
+        // menu key gives a press in every mode, so that the log can say why the menu did not open.
         FilterResult OnKeyDown(std::uint32_t vk, LPARAM lParam, Mode mode);
         // WM_KEYUP / WM_SYSKEYUP: swallowed exactly when its key-down was swallowed.
         bool OnKeyUp(std::uint32_t vk, LPARAM lParam);
@@ -111,7 +117,7 @@ namespace GameInput
     enum class InstallResult { Installed, NoWindow, Failed };
 
     // Worker thread. Finds the game window of this process and subclasses it (retry at 1 Hz
-    // while it returns NoWindow). Pins this module first, so the procedure outlives FreeLibrary.
+    // while Installed() is false: no window yet, or the game destroyed it). Pins this module first, so the procedure outlives FreeLibrary.
     InstallResult TryInstall(std::uint32_t openVk);
     bool Installed();
     // Restores the original procedure only if ours is still installed.
@@ -119,7 +125,7 @@ namespace GameInput
     void SetOpenKey(std::uint32_t vk);
 
     void SetMode(Mode mode);
-    // One producer: the window thread, or the worker's poll before the subclass is installed. A press
+    // One producer: the window thread, or the worker's poll while no subclass is installed. A press
     // that finds the ring full is dropped.
     void PushPress(std::uint32_t vk);
     // One consumer at a time (the menu's lock). False when no press is waiting.

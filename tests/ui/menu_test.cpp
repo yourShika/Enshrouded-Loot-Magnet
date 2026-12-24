@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "config/file_io.h"
+#include "config/key_names.h"
 #include "menu/game_input.h"
 #include "menu/legacy_minimap.h"
 #include "menu/loot_menu.h"
@@ -47,13 +48,15 @@ namespace
     void TestKeySets()
     {
         std::printf("key sets (contract 7.3)\n");
-        bool closed = true, menu = true, search = true;
+        bool blocked = true, closed = true, menu = true, search = true;
         for (std::uint32_t vk = 0; vk < 256; ++vk)
         {
+            blocked &= !GameInput::IsMenuKey(vk, VK_F9, Mode::Blocked);
             closed &= GameInput::IsMenuKey(vk, VK_F9, Mode::Closed) == (vk == VK_F9);
             menu &= GameInput::IsMenuKey(vk, VK_F9, Mode::Menu) == AllowedInMenu(vk);
             search &= GameInput::IsMenuKey(vk, VK_F9, Mode::Search) == (AllowedInMenu(vk) || AllowedAsText(vk));
         }
+        Check(blocked, "closed and not able to open: no key at all");
         Check(closed, "closed: only the menu key, of all 256 keys");
         Check(menu, "open: exactly the listed keys, of all 256 keys");
         Check(search, "search field: letters, digits and space on top, of all 256 keys");
@@ -155,6 +158,21 @@ namespace
         f.OnRawKey(VK_DOWN, false, Mode::Menu);
         f.Clear();
         Check(!f.OnKeyUp(VK_DOWN, KeyParam(0x50, false, true)) && !f.RawHeldAny(), "Clear: no held key remains");
+
+        // The menu cannot open: its key goes to the game, but still gives a press (for the log).
+        f.Clear();
+        r = f.OnKeyDown(VK_F9, KeyParam(kScanF9), Mode::Blocked);
+        Check(!r.swallow && r.pressVk == VK_F9 && !f.OnChar(KeyParam(kScanF9)), "blocked: F9 reaches the game and gives a press");
+        r = f.OnKeyDown(VK_F9, KeyParam(kScanF9, true), Mode::Menu);
+        Check(!r.swallow && r.pressVk == 0 && !f.OnKeyUp(VK_F9, KeyParam(kScanF9)), "blocked: it stays with the game until its up");
+
+        // A menu key with auto-repeat, held down.
+        f.SetOpenKey(VK_PRIOR);
+        Check(f.OnKeyDown(VK_PRIOR, KeyParam(0x49, false, true), Mode::Closed).pressVk == VK_PRIOR, "open key Page Up: a press");
+        r = f.OnKeyDown(VK_PRIOR, KeyParam(0x49, true, true), Mode::Menu);
+        Check(r.swallow && r.pressVk == 0, "held: does not close the menu again");
+        Check(f.OnKeyDown(VK_PRIOR, KeyParam(0x49, true, true), Mode::Search).pressVk == VK_PRIOR, "held in the list: goes on paging");
+        f.OnKeyUp(VK_PRIOR, KeyParam(0x49, false, true));
 
         // Configured open key.
         f.SetOpenKey(VK_F6);
@@ -271,7 +289,7 @@ namespace
         key(VK_F9, now, false);
         Check(!m.IsOpen(), "F9 does not open while a cursor UI is up / no player");
         key(VK_F9, now);
-        Check(m.IsOpen() && m.KeyMode() == Mode::Menu, "F9 opens");
+        Check(m.IsOpen() && m.KeyMode(true) == Mode::Menu, "F9 opens");
         m.ReadState(s, now);
         Check(m.ModeLabel() == MenuLabels::kModeSolo, "mode line Solo");
 
@@ -405,7 +423,7 @@ namespace
 
         // Closing.
         key(VK_ESCAPE, now);
-        Check(!m.IsOpen() && m.KeyMode() == Mode::Closed, "Esc closes");
+        Check(!m.IsOpen() && m.KeyMode(true) == Mode::Closed, "Esc closes");
         key(VK_F9, now);
         key(VK_F9, now);
         Check(!m.IsOpen(), "F9 closes again");
@@ -427,9 +445,9 @@ namespace
         };
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
         type("ABC");
-        Check(m.Exclusions().Search().empty() && m.KeyMode() == Mode::Menu, "page 'Schalter': letters are no text");
+        Check(m.Exclusions().Search().empty() && m.KeyMode(true) == Mode::Menu, "page 'Schalter': letters are no text");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
-        Check(m.CurrentPage() == LootMenu::Page::Exclusions && m.KeyMode() == Mode::Search, "Tab: page 'Ausschluesse' with the search field");
+        Check(m.CurrentPage() == LootMenu::Page::Exclusions && m.KeyMode(true) == Mode::Search, "Tab: page 'Ausschluesse' with the search field");
         type(" ERZ 2");
         Check(m.Exclusions().Search() == "erz 2", "letters, digits and space are text, no space in front");
         m.HandleKey(VK_BACK, VK_F9, 1000, true, s);
@@ -447,12 +465,33 @@ namespace
         type("ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGH");
         Check(m.Exclusions().Search().size() == LootMenu::kMaxSearchChars, "at most 24 characters");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
-        Check(m.CurrentPage() == LootMenu::Page::Switches && m.KeyMode() == Mode::Menu && m.Exclusions().Search().size() == 24, "Tab goes back, the text stays");
+        Check(m.CurrentPage() == LootMenu::Page::Switches && m.KeyMode(true) == Mode::Menu && m.Exclusions().Search().size() == 24, "Tab goes back, the text stays");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
-        Check(!m.IsOpen() && m.KeyMode() == Mode::Closed, "F9 closes from the search field");
+        Check(!m.IsOpen() && m.KeyMode(true) == Mode::Closed, "F9 closes from the search field");
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
         Check(m.CurrentPage() == LootMenu::Page::Switches && m.Exclusions().Search().empty(), "a new opening starts on 'Schalter' with an empty field");
+
+        // A menu key that the page "Ausschluesse" needs itself.
+        for (const std::uint32_t openVk : { VK_BACK, VK_DELETE, VK_PRIOR, VK_NEXT })
+        {
+            const std::string name = "menu key " + LootConfig::KeyConfigName(openVk);
+            LootMenu::MenuCore other;
+            const auto press = [&](std::uint32_t vk) { other.HandleKey(vk, openVk, 1000, true, s); };
+            press(openVk);
+            press(VK_TAB);
+            press('A');
+            press('B');
+            press(openVk);
+            Check(other.IsOpen() && other.Exclusions().Search() == (openVk == VK_BACK ? "a" : "ab"), name + ": does the page's work on 'Ausschluesse'");
+            press(VK_ESCAPE);
+            Check(!other.IsOpen(), name + ": Esc closes there");
+            press(openVk);
+            press(openVk);
+            Check(!other.IsOpen(), name + ": closes on 'Schalter'");
+            Check(MenuLabels::LabelText(MenuLabels::kFooterClose, openVk) == L"Esc Schlie\u00DFen", name + ": the footer names Esc");
+        }
+        Check(MenuLabels::LabelText(MenuLabels::kFooterClose, VK_F9) == L"F9 Schlie\u00DFen", "any other menu key stands in the footer");
     }
 
     // ------------------------------------------------------------------ page "Ausschluesse"
@@ -1049,6 +1088,69 @@ namespace
             !Test::Press(window, VK_F6), "Shutdown closes the menu, the window has its own procedure back");
     }
 
+    // The menu key can be a key that the game needs in its own windows, for example Backspace.
+    void TestKeyOfTheGame(HWND window)
+    {
+        std::printf("instance: a menu key that the game needs, too\n");
+        using namespace LootMenu;
+        InitState(EmbervaleLoot::State());
+        std::uint32_t now = 1000000;
+        LootConfig::MenuConfig config;
+        config.menuVk = VK_BACK;
+        Initialize(&Test::Log, config, now);
+        const auto reaches = [&](const Environment& environment) {
+            Tick(now += 50, environment);
+            const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC)) << 16;
+            Test::g_received.clear();
+            SendMessageW(window, WM_KEYDOWN, VK_BACK, scan | 1);
+            SendMessageW(window, WM_CHAR, 8, scan | 1);
+            SendMessageW(window, WM_KEYUP, VK_BACK, scan | 1 | (1 << 30) | (static_cast<LPARAM>(1) << 31));
+            const std::size_t received = Test::g_received.size();
+            Tick(now += 50, environment);
+            return received;
+        };
+        Test::g_log.clear();
+        Check(reaches({ true, true, true }) == 3 && !IsOpen(), "a window of the game is open: the game gets key, character and release");
+        Check(Test::LogCount("not opened: a window of the game is open") == 1, "the log still says why the menu did not open");
+        EmbervaleLoot::State().playerKnown = 0;
+        Check(reaches(kPlaying) == 3 && !IsOpen(), "main menu (no player): the game gets them");
+        EmbervaleLoot::State().playerKnown = 1;
+        Check(reaches(kPlaying) == 0 && IsOpen(), "in the world: the menu opens, the game gets nothing");
+        Check(reaches(kPlaying) == 0 && !IsOpen(), "and closes");
+        Shutdown();
+    }
+
+    // The game makes its window anew.
+    void TestNewWindow(HWND& window)
+    {
+        std::printf("instance: the game destroys its window\n");
+        using namespace LootMenu;
+        InitState(EmbervaleLoot::State());
+        std::uint32_t now = 1000000;
+        LootConfig::MenuConfig config;
+        config.menuVk = VK_F9;
+        Initialize(&Test::Log, config, now);
+        const auto opens = [&] {
+            Tick(now += 50, kPlaying);
+            Test::Press(window, VK_F9);
+            Tick(now += 50, kPlaying);
+            return IsOpen();
+        };
+        Check(opens(), "opens in the first window");
+        Test::g_log.clear();
+        DestroyWindow(window);
+        Check(!GameInput::Installed() && !Pump(now) && !IsOpen(), "window gone: not installed any more, the menu closes");
+        Tick(now += 50, Environment{});
+        Check(Test::LogCount("the game closed its window") == 1, "one log line");
+        window = Test::CreateHiddenGameWindow();
+        for (int i = 0; i < 21; ++i)
+            Tick(now += 50, Environment{});              // the search runs once a second
+        Check(GameInput::Installed() && Test::LogCount("input=subclass") == 1, "the new window is found, one log line");
+        Check(opens(), "opens in the new window");
+        Shutdown();
+        Check(GetWindowLongPtrW(window, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&Test::GameProc), "Shutdown gives the new window its procedure back");
+    }
+
     LRESULT CALLBACK OtherSubclass(HWND window, UINT message, WPARAM w, LPARAM l);
     WNDPROC g_belowOther = nullptr;
     LRESULT CALLBACK OtherSubclass(HWND window, UINT message, WPARAM w, LPARAM l) { return CallWindowProcW(g_belowOther, window, message, w, l); }
@@ -1250,10 +1352,12 @@ int wmain(int argc, wchar_t** argv)
     TestToggleStress();
     TestLayout();
     TestLabels();
-    const HWND window = Test::CreateHiddenGameWindow();
+    HWND window = Test::CreateHiddenGameWindow();
     if (Check(window != nullptr && !IsWindowVisible(window), "hidden test window"))
     {
         TestInstance(window);
+        TestKeyOfTheGame(window);
+        TestNewWindow(window);
         TestOldMinimap(window);
         TestLootUi(window, argv[1]);
     }
