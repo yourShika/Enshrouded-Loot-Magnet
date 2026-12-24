@@ -39,8 +39,10 @@ namespace LootConfig
             return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ReadResult::Missing : ReadResult::Failed;
         }
         LARGE_INTEGER size{};
-        if (!GetFileSizeEx(file.value, &size) || static_cast<std::uint64_t>(size.QuadPart) > maxBytes)
+        if (!GetFileSizeEx(file.value, &size))
             return ReadResult::Failed;
+        if (static_cast<std::uint64_t>(size.QuadPart) > maxBytes)
+            return ReadResult::TooLarge;
         bytes.resize(static_cast<std::size_t>(size.QuadPart));
         DWORD read = 0;
         if (!bytes.empty() && !ReadFile(file.value, &bytes[0], static_cast<DWORD>(bytes.size()), &read, nullptr))

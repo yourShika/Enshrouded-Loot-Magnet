@@ -181,6 +181,13 @@ namespace
         }
         Prepare(nullptr, "damaged");
         Check(Open().State() == ListState::Paused, "file gone and copy damaged: paused");
+        const std::string large(kMaxConfigBytes + 1, 'x');
+        Prepare(large.c_str());
+        list = Open();
+        Check(list.State() == ListState::Paused && list.Apply(Add(9), 0) == ChangeResult::Damaged, "above 1 MiB: damaged, not busy");
+        Check(list.Apply({ Kind::Reset, {} }, 0) == ChangeResult::Done && list.State() == ListState::Valid && Revision() == 1 && FileStamp(Bad()) != 0, "reset helps there, too");
+        Prepare(large.c_str(), kTwo);
+        Check(Open().State() == ListState::FromBackup, "above 1 MiB with a good copy: the copy counts");
 
         const char newer[] = "{\"schema\":2,\"revision\":4,\"items\":[{\"id\":\"0x00000005\",\"why\":1}],\"new\":1}";
         Prepare(newer);
@@ -252,6 +259,38 @@ namespace
             Check(list.Poll(20000) && Read(g_file).find("0x00000009") != std::string::npos && Read(g_file).find("0xACB994B8") == std::string::npos && Read(g_file) == Read(Bak()),
                 std::string("saved as soon as it is possible") + how);
         }
+
+        // The same with a damaged list: the reset counts like any other change.
+        Prepare("damaged");
+        list = Open();
+        CreateDirectoryW((g_file + L".tmp").c_str(), nullptr);
+        const auto emptyAndReady = [&] { return list.State() == ListState::Valid && FilterOf(list).state == LootFilter::kReady; };
+        Check(list.Apply({ Kind::Reset, {} }, 0) == ChangeResult::NotSaved && emptyAndReady(), "damaged list, no space: the reset counts in memory");
+        list.Poll(20000);
+        Check(emptyAndReady() && Read(g_file) == "damaged", "also after the next try to save it");
+        Check(list.Apply(Add(9), 0) == ChangeResult::NotSaved && emptyAndReady() && FilterOf(list).Contains(9), "and items can be added");
+        RemoveDirectoryW((g_file + L".tmp").c_str());
+        Check(list.Poll(40000) && emptyAndReady() && Read(g_file).find("0x00000009") != std::string::npos && Read(g_file) == Read(Bak()) && Read(Bad()) == "damaged",
+            "both are saved as soon as it is possible");
+
+        // Another program fills the list while an addition and a reset wait: after the reset everything fits.
+        Prepare(Items(3).c_str());
+        list = Open();
+        CreateDirectoryW((g_file + L".tmp").c_str(), nullptr);
+        Check(list.Apply(Add(5000), 0) == ChangeResult::NotSaved && list.Apply({ Kind::Reset, {} }, 0) == ChangeResult::NotSaved, "an addition and a reset wait");
+        RemoveDirectoryW((g_file + L".tmp").c_str());
+        WriteFileAtomic(g_file, Items(1024));
+        Check(list.Poll(0) && list.Items().empty() && Read(g_file).find("0x") == std::string::npos, "the reset is carried out on the full list");
+
+        // What this code writes it must be able to read again: a compact file grows when it is written.
+        std::string wide = "{\"schema\":1,\"revision\":1,\"items\":[],\"later\":[0";
+        for (int i = 0; i < 200000; ++i)
+            wide += ",0";
+        wide += "]}";
+        Prepare(wide.c_str());
+        list = Open();
+        Check(list.State() == ListState::Valid && list.Apply(Add(9), 0) == ChangeResult::NotSaved && FilterOf(list).Contains(9) && Read(g_file) == wide,
+            "a file that would become larger than 1 MiB is not written");
     }
 
     // ------------------------------------------------------------------ two writers

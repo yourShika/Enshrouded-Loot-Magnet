@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 
 namespace LootConfig
 {
@@ -102,6 +103,7 @@ namespace LootConfig
                 SkipSpace();
                 if (Take('}'))
                     return true;
+                std::map<std::string, std::size_t> places;  // Json::Set would compare every key with all before it
                 for (;;)
                 {
                     std::string key;
@@ -115,7 +117,11 @@ namespace LootConfig
                     SkipSpace();
                     if (!Value(value, depth + 1))
                         return false;
-                    out.Set(key.c_str(), std::move(value));
+                    const auto [place, isNew] = places.emplace(key, out.members.size());
+                    if (isNew)
+                        out.members.emplace_back(std::move(key), std::move(value));
+                    else
+                        out.members[place->second].second = std::move(value);
                     SkipSpace();
                     if (Take('}'))
                         return true;

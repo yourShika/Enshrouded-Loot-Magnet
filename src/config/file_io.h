@@ -8,11 +8,10 @@
 
 namespace LootConfig
 {
-    enum class ReadResult : std::uint8_t { Ok, Missing, Failed };
+    enum class ReadResult : std::uint8_t { Ok, Missing, TooLarge, Failed };
 
     constexpr std::size_t kMaxConfigBytes = 1u << 20;
 
-    // A larger file is Failed.
     ReadResult ReadFileBytes(const std::wstring& path, std::string& bytes, std::size_t maxBytes = kMaxConfigBytes);
     // <path>.tmp, flush, replace (some tries, because a reader may have the old file open). On failure
     // the old file stays as it was and the .tmp is removed.

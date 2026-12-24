@@ -69,7 +69,7 @@ namespace LootConfig
                 result = ReadFileBytes(path, bytes);
             }
             if (result != ReadResult::Ok)
-                return result == ReadResult::Missing ? FileState::Missing : FileState::Unreadable;
+                return result == ReadResult::Missing ? FileState::Missing : result == ReadResult::TooLarge ? FileState::Damaged : FileState::Unreadable;
             std::int64_t schema = 0;
             if (!ParseJson(bytes, root) || root.type != Json::Type::Object)
                 return FileState::Damaged;
@@ -106,6 +106,7 @@ namespace LootConfig
             {
             case ListChange::Kind::Reset:
                 items.clear();
+                tooMany = false;
                 return true;
             case ListChange::Kind::Remove:
                 items.erase(std::remove_if(items.begin(), items.end(), [&](const Json& item) {
@@ -274,7 +275,8 @@ namespace LootConfig
         Content content = Load();
         if (content.unreadable)
             return ChangeResult::Busy;
-        const bool reset = change != nullptr && change->kind == ListChange::Kind::Reset;
+        const auto isReset = [](const ListChange& known) { return known.kind == ListChange::Kind::Reset; };
+        const bool reset = (change != nullptr && isReset(*change)) || std::any_of(m_unsaved.begin(), m_unsaved.end(), isReset);
         if (content.newer || (content.state == ListState::Paused && !reset))
         {
             m_unsaved.clear();
@@ -312,7 +314,8 @@ namespace LootConfig
             next.root.Find("revision")->ReadInteger(revision);
             next.root.Set("revision", Json::Number(revision < INT64_MAX ? revision + 1 : revision));
             const std::string bytes = WriteJson(next.root);
-            saved = (!damaged || KeepDamaged()) && WriteFileAtomic(m_path, bytes);
+            // A larger file would count as damaged at the next reading.
+            saved = bytes.size() <= kMaxConfigBytes && (!damaged || KeepDamaged()) && WriteFileAtomic(m_path, bytes);
             if (saved)
                 WriteFileAtomic(m_path + L".bak", bytes);
         }

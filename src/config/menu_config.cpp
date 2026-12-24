@@ -87,7 +87,7 @@ namespace LootConfig
         const ReadResult read = ReadFileBytes(path, bytes);
         if (read != ReadResult::Missing)
         {
-            const char* const problem = read == ReadResult::Failed ? "cannot be read" : Read(bytes, config, log);
+            const char* const problem = read != ReadResult::Ok ? "cannot be read" : Read(bytes, config, log);
             if (problem != nullptr)
                 log((std::string("[Loot] menu | loot_menu.json: ") + problem + "; using F9 in this session, file unchanged").c_str());
             return config;
@@ -114,7 +114,7 @@ namespace LootConfig
         const ReadResult read = ReadFileBytes(path, bytes);
         if (read == ReadResult::Missing)
             return false;
-        const char* const problem = read == ReadResult::Failed ? "cannot be read" : Read(bytes, config, log);
+        const char* const problem = read != ReadResult::Ok ? "cannot be read" : Read(bytes, config, log);
         if (problem != nullptr)
             log((std::string("[Loot] menu | loot_menu.json: ") + problem + "; keeping the current values").c_str());
         return problem == nullptr;

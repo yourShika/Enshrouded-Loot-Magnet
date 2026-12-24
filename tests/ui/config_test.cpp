@@ -167,6 +167,26 @@ namespace
             Check(!ParseJson(bad, v), std::string("refused: ") + bad);
         Check(ParseJson(std::string(64, '[') + std::string(64, ']'), v) && !ParseJson(std::string(100000, '['), v), "depth limit");
         Check(!ParseJson(std::string(1 << 21, ' ') + "1", v), "size limit");
+
+        // The time must not grow with the square of the number of keys. Processor cycles of this thread, so
+        // that other programs do not count.
+        const auto spent = [] {
+            ULONG64 cycles = 0;
+            QueryThreadCycleTime(GetCurrentThread(), &cycles);
+            return cycles / 1000000;
+        };
+        std::string many = "{\"k0\":0";
+        std::size_t count = 1;
+        for (; many.size() < 1000000; ++count)
+            many += ",\"k" + std::to_string(count) + "\":0";
+        many += ",\"k0\":7}";
+        const std::uint64_t before = spent();
+        const bool read = ParseJson(many, v);
+        const std::uint64_t cycles = spent() - before;
+        Check(read && v.members.size() == count && v.members[0].second.text == "7" && v.members[1].first == "k1", "many keys: all there, in order, the last value of a double one");
+        Check(cycles < 3000, "1 MB of different keys: " + std::to_string(cycles) + " million cycles");
+        std::printf("  %zu keys in %llu million cycles\n", count, static_cast<unsigned long long>(cycles));
+
         std::int64_t n = 0;
         Check(ParseJson("9223372036854775807", v) && v.ReadInteger(n) && n == INT64_MAX && ParseJson("9223372036854775808", v) && !v.ReadInteger(n) &&
             ParseJson("1.0", v) && !v.ReadInteger(n), "integers");
