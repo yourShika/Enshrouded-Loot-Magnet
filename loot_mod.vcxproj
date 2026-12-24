@@ -2,7 +2,9 @@
 <!-- Enshrouded Loot Magnet (loot_mod.dll), docs/loot-menu.md section 1.1. Release x64, v143, C++17.
      Output: build\x64\Release\mods\loot_mod.dll. Windows libraries: kernel32 and user32 (src\loot needs
      only these; the menu names its own).
-     /PDBALTPATH:%_PDB% keeps the build folder out of the DLL: its debug directory names only loot_mod.pdb. -->
+     /PDBALTPATH:%_PDB% keeps the build folder out of the DLL: its debug directory names only loot_mod.pdb.
+     _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR: without it, std::mutex crashes with a C++ runtime (MSVCP140.dll)
+     older than 14.38. The other DLLs have the runtime built in. -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -68,7 +70,7 @@
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>Async</ExceptionHandling>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;LOOTMOD_EXPORTS;$(LootVersionDefines);_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR;LOOTMOD_EXPORTS;$(LootVersionDefines);_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -92,7 +94,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;LOOTMOD_EXPORTS;$(LootVersionDefines);_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR;LOOTMOD_EXPORTS;$(LootVersionDefines);_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
