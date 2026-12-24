@@ -13,8 +13,8 @@ namespace LootConfig
     constexpr std::size_t kMaxConfigBytes = 1u << 20;
 
     ReadResult ReadFileBytes(const std::wstring& path, std::string& bytes, std::size_t maxBytes = kMaxConfigBytes);
-    // <path>.tmp, flush, replace (some tries, because a reader may have the old file open). On failure
-    // the old file stays as it was and the .tmp is removed.
+    // <path>.tmp, flush, replace. While somebody has the old file open, Windows refuses that, so it is
+    // tried for half a second. On failure the old file stays as it was and the .tmp is removed.
     bool WriteFileAtomic(const std::wstring& path, const std::string& bytes);
     // Changes whenever the file is written, replaced or removed. 0 = no such file.
     std::uint64_t FileStamp(const std::wstring& path);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <functional>
 #include <set>
+#include <thread>
 
 #include "config/exclusion_list.h"
 #include "config/file_io.h"
@@ -237,6 +238,18 @@ namespace
         Check(list.State() == ListState::FromBackup && FileStamp(Bad()) == 0, "at the start: the copy, and no .bad");
         CloseHandle(exclusive);
         Check(list.Poll(0) && list.State() == ListState::Valid, "a second later the file itself");
+
+        // A reader that takes its time (a virus scanner, or a program that got no processor time).
+        Prepare(kTwo);
+        list = Open();
+        std::thread reader([slow = CreateFileW(g_file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr)] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);   // so that 250 ms stay 250 ms on a busy PC
+            Sleep(250);
+            CloseHandle(slow);
+        });
+        const ChangeResult waited = list.Apply(Add(9), 0);
+        reader.join();
+        Check(waited == ChangeResult::Done && Revision() == 8, "file open in another program for a quarter of a second: saved");
 
         // The write fails: once because the file cannot be replaced, once because .tmp cannot be written (full disk).
         for (const bool replace : { true, false })

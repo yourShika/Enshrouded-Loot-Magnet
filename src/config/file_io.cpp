@@ -9,6 +9,8 @@ namespace LootConfig
 {
     namespace
     {
+        constexpr std::uint32_t kReplaceWaitMs = 500;
+
         struct Handle
         {
             HANDLE value;
@@ -54,16 +56,15 @@ namespace LootConfig
     bool WriteFileAtomic(const std::wstring& path, const std::string& bytes)
     {
         const std::wstring temporary = path + L".tmp";
-        bool again = WriteAndFlush(temporary, bytes);
-        for (int attempt = 0; again && attempt < 10; ++attempt)
-        {
-            if (attempt != 0)
-                Sleep(5);
-            if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                return true;
-            const DWORD error = GetLastError();
-            again = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION;
-        }
+        if (WriteAndFlush(temporary, bytes))
+            for (const std::uint32_t start = GetTickCount();; Sleep(10))
+            {
+                if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    return true;
+                const DWORD error = GetLastError();
+                if ((error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) || GetTickCount() - start >= kReplaceWaitMs)
+                    break;
+            }
         DeleteFileW(temporary.c_str());
         return false;
     }
