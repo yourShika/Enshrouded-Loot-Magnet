@@ -1,21 +1,28 @@
 <#
 .SYNOPSIS
-  Builds and runs the offline tests of the menu side: src\config, src\menu, src\overlay, src\layer.
+  Builds and runs the offline tests of the menu side: src\config, src\catalog, src\menu, src\overlay,
+  src\layer.
 
 .DESCRIPTION
   Needs Visual Studio 2022 (v143). No game, no GPU, no Vulkan driver: a fake vulkan-1.dll with a
   counting device is built next to the tests. No window is ever shown; one hidden window takes the
   key messages. Everything goes to build\tests-ui. Exit code 0 = everything passed.
+  The catalog step needs node 22.15 or later, which makes the zstd samples and the reference.
 
-.PARAMETER Only         Names of the steps to run: config, menu, overlay, chain, layer, gpu, scan.
+.PARAMETER Only         Names of the steps to run: config, exclusions, catalog, menu, overlay,
+                         chain, layer, gpu, scan.
 .PARAMETER BuildOnly    Compile without running.
 .PARAMETER LowPriority  Idle priority (for example while the game runs).
+.PARAMETER GameDir      Folder of enshrouded.exe: the catalog step also reads the real files (never writes there).
+.PARAMETER Names        With -GameDir: names.pkl of the data analysis, to compare all names.
 #>
 [CmdletBinding()]
 param(
     [string[]]$Only = @(),
     [switch]$BuildOnly,
-    [switch]$LowPriority
+    [switch]$LowPriority,
+    [string]$GameDir = "",
+    [string]$Names = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,14 +62,39 @@ function Invoke-Compile([string]$target, [string[]]$sources, [string[]]$options 
     Invoke-Checked "cl $target" "cl.exe" $arguments
 }
 
-$config = @("src\config\json.cpp", "src\config\file_io.cpp", "src\config\key_names.cpp", "src\config\menu_config.cpp")
-$menu = @("src\menu\loot_menu.cpp", "src\menu\menu_labels.cpp", "src\menu\game_input.cpp", "src\menu\legacy_minimap.cpp", "src\menu\loot_ui.cpp")
+$config = @("src\config\json.cpp", "src\config\file_io.cpp", "src\config\key_names.cpp", "src\config\menu_config.cpp", "src\config\exclusion_list.cpp")
+$catalog = @("src\catalog\zstd_decoder.cpp", "src\catalog\game_items.cpp", "src\catalog\item_catalog.cpp", "src\catalog\catalog_loader.cpp")
+$menu = @("src\menu\loot_menu.cpp", "src\menu\exclusion_page.cpp", "src\menu\menu_labels.cpp", "src\menu\game_input.cpp", "src\menu\legacy_minimap.cpp", "src\menu\loot_ui.cpp")
 $overlay = @("src\overlay\overlay_host.cpp", "src\overlay\gpu_menu.cpp")
-$all = $config + $menu + $overlay
+$all = $config + $catalog + $menu + $overlay
 
 if (Test-Wanted "config") {
     Invoke-Compile "config_test.exe" (@("tests\ui\config_test.cpp") + $config)
     if (-not $BuildOnly) { Invoke-Checked "config_test" "$out\config_test.exe" @("$out\config") }
+}
+if (Test-Wanted "exclusions") {
+    Invoke-Compile "exclusion_test.exe" (@("tests\ui\exclusion_test.cpp") + $config)
+    if (-not $BuildOnly) { Invoke-Checked "exclusion_test" "$out\exclusion_test.exe" @("$out\exclusions", "$root\tests\ui\exclusion_writer.ps1") }
+}
+if (Test-Wanted "catalog") {
+    Invoke-Compile "catalog_test.exe" (@("tests\ui\catalog_test.cpp") + $config + $catalog)
+    if (-not $BuildOnly) {
+        $samples = "$out\catalog"
+        New-Item -ItemType Directory -Force $samples | Out-Null
+        Invoke-Checked "zstd_samples.js" "node" @("tests\ui\zstd_samples.js", $samples)
+        $arguments = @($samples)
+        if ($GameDir) {
+            New-Item -ItemType Directory -Force "$samples\chunks" | Out-Null
+            Get-ChildItem "$samples\chunks" -Filter chunk*.bin | Remove-Item
+            Invoke-Checked "reference chunks (node)" "node" @("tools\read_kfc_chunks.js", "$GameDir\enshrouded.kfc", "$GameDir\enshrouded.kfc_resources", "$samples\chunks", "15", "18", "19")
+            $arguments += $GameDir
+            if ($Names) {
+                Invoke-Checked "reference names (python)" "python" @("tests\ui\names_reference.py", $Names, "$samples\names.txt")
+                $arguments += "$samples\names.txt"
+            }
+        }
+        Invoke-Checked "catalog_test" "$out\catalog_test.exe" $arguments
+    }
 }
 if (Test-Wanted "menu") {
     Invoke-Compile "menu_test.exe" (@("tests\ui\menu_test.cpp") + $all)

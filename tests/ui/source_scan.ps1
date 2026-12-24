@@ -9,7 +9,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
 $failures = 0
-$files = Get-ChildItem src\menu, src\overlay, src\config, src\layer -Recurse -File -Include *.cpp, *.h, *.json, *.rc
+$files = Get-ChildItem src\menu, src\overlay, src\config, src\catalog, src\layer -Recurse -File -Include *.cpp, *.h, *.json, *.rc
 if ($files.Count -lt 20) { throw "Only $($files.Count) source files found." }
 
 function Test-Rule([string]$what, $hits) {
