@@ -6,6 +6,7 @@
 
 #include "../../sdk/esl_shroudtopia_shim.h"
 
+#include "config/file_io.h"
 #include "loot/loot_engine.h"
 #include "loot/loot_identity.h"
 #include "loot/loot_interact.h"
@@ -109,6 +110,8 @@ namespace
     constexpr int kMaxIdentityTries = 4;                 // the image may still be unpacking
     constexpr int kMaxIdentityInstalls = 120;            // attempts that could not stop the threads
     constexpr std::uint32_t kPlayerKnownMs = 15000;      // MenuState::playerKnown
+    constexpr std::uint32_t kSaveDelayMs = 500;          // after the last switch
+    constexpr std::uint32_t kLockPatienceMs = 500;       // another program holds a file (contract 5.1)
 
     const char* kRowNames[kRows] = { "ground_pickables", "mined_drops", "enemy_corpses", "world_chests" };
 
@@ -183,6 +186,7 @@ namespace
         std::uint32_t dirtyTick = 0;
         std::uint32_t lastMtimeCheck = 0;
         bool saveFailedLogged = false;
+        bool lockBusyLogged = false;
         bool listPaused = true;
 
         // menu
@@ -485,11 +489,15 @@ namespace
         w.file.SetPath(path);
         if (!w.file.Exists())
         {
-            if (w.file.Save(w.values))
-                Log("[Loot] settings: loot_settings.json created with defaults");
-            else
-                Log("[Loot] settings: could not write loot_settings.json (defaults in use)");
-            return;
+            const LootConfig::FileLock lock(path, kLockPatienceMs);
+            if (!w.file.Exists())                // else the launcher has just made it
+            {
+                if (lock.Held() && w.file.Save(w.values))
+                    Log("[Loot] settings: loot_settings.json created with defaults");
+                else
+                    Log("[Loot] settings: could not write loot_settings.json (defaults in use)");
+                return;
+            }
         }
         LootSettings::ParseResult result;
         if (!w.file.Load(w.values, result))
@@ -536,9 +544,21 @@ namespace
 
     void SaveIfDue(Worker& w, std::uint32_t now, bool force)
     {
-        if (w.dirtyRows == 0 || (!force && now - w.dirtyTick < 500))
+        if (w.dirtyRows == 0 || (!force && now - w.dirtyTick < kSaveDelayMs))
             return;
         // Somebody else may have changed the file since: keep that, only our rows are ours.
+        // The launcher writes this file, too: it reads, changes and writes under this lock, and so do we.
+        const LootConfig::FileLock lock(w.file.Path(), force ? kLockPatienceMs : 5);
+        if (!lock.Held())
+        {
+            if (!w.lockBusyLogged && (force || now - w.dirtyTick >= kSaveDelayMs + kLockPatienceMs))
+            {
+                w.lockBusyLogged = true;
+                Log("[Loot] settings: loot_settings.json is in use by another program - the switches of the menu are not saved yet");
+            }
+            return; // again in the next round
+        }
+        w.lockBusyLogged = false;
         w.lastMtimeCheck = now - 1000;
         HotReload(w, now);
         // A malformed file is replaced only after a menu change; Save keeps a copy.
