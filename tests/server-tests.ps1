@@ -79,4 +79,8 @@ if (Test-Wanted "settings") {
     if ($Examples) { $arguments += $Examples }
     Invoke-Checked "settings_test" "$out\settings_test.exe" $arguments
 }
+if (Test-Wanted "world") {
+    Invoke-Compile "world_test.exe" (@("tests\server\world_test.cpp") + $server + $engine)
+    Invoke-Checked "world_test" "$out\world_test.exe" @()
+}
 Write-Host "server-tests: PASS"
