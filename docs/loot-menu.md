@@ -19,6 +19,12 @@ mod. Paths in these notes that are not in this repository belong to that project
 them were internal notes and were not published. `docs/loot-install.md` is now the
 [README](../README.md).
 
+**Since 2.0.0 there is only one DLL.** The menu is part of this mod, and the shared-memory
+block (section 1.4) and its header are gone. Section 9.18 says what replaced them. The text
+before it describes 1.0.0 where it talks about two DLLs. Section 9.19 has the rules of 2.0.0 for
+corpses, loose items and the exclusion list; where the text before it says something else, 9.19 is
+right.
+
 This replaces AutolootCoop 1.6.0, which collects everything while you just walk
 around. The goal: four switches that work live in
 game, without a restart:
@@ -135,8 +141,8 @@ setting only ever *raises* a vanilla range, never lowers it.
 **First run.** If the file is missing, the defaults above are written once.
 
 **Parsing.** A tiny tolerant parser reads flat key/value pairs (bool, number). An
-unknown key is ignored. A malformed file keeps the last good values, logs once, and
-is not overwritten until the player changes something in the menu.
+unknown key is ignored, whatever its value is. A malformed file keeps the last
+good values (at the start: the defaults), logs once, and is not overwritten until the player changes something in the menu.
 
 **Writing.** The file is written only on a change. Writes are debounced by 500 ms and
 done on the worker thread, atomically: `loot_settings.json.tmp` followed by
@@ -383,9 +389,9 @@ the read. The position is the same raw int64 fixed-point value that
 8. **Fail closed.** A check failing for one feature disables only the rows that need
    it (reason 2) and logs one line naming the check, the RVA found and the expected
    bytes. The game keeps running. This also holds at runtime: an access fault in the
-   loose-item classifier (hook A) clears `g_looseInstalled`, so the wrapper stops
-   extending at once (box back to 7 m, stubs pass-through, the prompt restored). Row 1
-   then keeps only its plant part and row 2 is locked.
+   loose-item classifier (hook A) ends the extension at once (box back to 7 m, the prompt
+   restored). Row 1 then keeps only its plant part and row 2 is locked. The exclusion
+   list and the whole-stack rule go on (9.19).
 9. **Unload / Deactivate.** Sets every effective flag to 0, which makes the stubs
    pass-through, and restores the prompt byte. It never removes jumps while game
    threads may be inside a stub. Unload waits up to 5 s for the worker; if it has not
@@ -1696,7 +1702,8 @@ then the reason in brackets.
   `mode=<mode> (deactivated)`, every row is unavailable, and the heartbeat stops, so the
   menu shows "Beute-Mod nicht geladen" on every row.
 - **Settings:** `[Loot] settings: corpse_radius_m 40 clamped to 12`, and
-  `[Loot] settings: loot_settings.json malformed - keeping last values`.
+  `[Loot] settings: loot_settings.json malformed - keeping last values`
+  (at the start: `- defaults in use until it is repaired`).
 - **Minimap side**, once:
   `[Minimap] loot menu | input=subclass key=F9 | labels=Palatino Linotype 1440p 19 ms | renderer=ok | shared=ok`.
   Failures, once each: `input=fallback (no window)`, `renderer=failed (...)`,
@@ -2147,7 +2154,7 @@ Menu (Minimap Plus):
 Superseded by 9.10: everything about the bypass, `kFlagNoBypass` and
 `kCorpseBypassAllowed`. None of them exists any more.
 
-- **Loose fault closes the loose part.** A classifier fault clears `g_looseInstalled`
+- **Loose fault closes the loose part.** A classifier fault ends the extension
   (2.0 item 8). The "Hold E" prompt follows row 1 only (2.1.5).
 - **Corpses.** No accept and no bypass while another player owns the offer. No bypass
   for `LootPickup_*` corpse templates and `DestroyOnLoot` query results. The 27
@@ -3839,3 +3846,89 @@ without any of the four exe copies, as before.
 - The minimap tests and the GPU tests: `docs/minimap-build-27054636.md` 10.
 
 Everything in 6.4 is still open, now on 27093864.
+
+### 9.18 One DLL, and an engine without its own player (2.0.0)
+
+- **Engine.** `src/loot/loot_engine.h` is the border. The engine knows no settings file, no
+  menu and no own player. For each server call of the magnet it asks a policy function what
+  this player may collect: `kVanilla`, `kFilterOnly` or `kCollect`. The function is asked again
+  right before every event, so a change also stops what is already planned.
+- **State per player.** Up to 16 entries, each with its own repeat filter, tracked sources and
+  results. The session key separates accounts that get the same entity id one after the other.
+  The record of handled sources is shared, and a source belongs to the player who sent the
+  first event. The limit of two events per game tick is for all players together.
+- **Own player.** `client_player_focus` compares each player with `LocalPlayerData`. The mod
+  replaces the target of that one call (function +0x65). Its stub hands over the record, and
+  the C++ function gives the game's own answer and keeps the id and the position. The site is
+  only used when the declared components, both record sizes, both buffers, the slot and the
+  helper bodies are as expected. This replaces the sample from the minimap (section 1.4).
+- **Two calls at once** were never seen. If it happens, nothing is extended any more.
+- **Interact key.** The magnet's second argument is not used for it, because the game's option
+  sets it without a key. The mod asks for action 8, as the game does. While the key is held,
+  loose items are the game's own work. If the key can't be read, it counts as held. Then the list can't
+  hold for the game's own pickup: the log says so, and rows 1 and 2 show an error in the menu.
+- **Switched off** by the loader: the policy itself reads the loader's flag (`LootIdentity::g_active`), so
+  no round of the worker can delay or undo it.
+- **Settings.** The file keeps the keys of 1.0.0, so 1.0.0 can still read it (it reads at most
+  8 KB). A save changes only our keys. A damaged file is kept once as `.bad`.
+
+Not tried in the game yet.
+
+### 9.19 Corpses, loose items and the exclusion list (2.0.0)
+
+**Corpses.** Measured in the logs of 1.0.0: more than a second of each wait was ours, not the game's.
+
+- Every pass with the three area queries still runs every 100 ms. In between, the bodies of the last
+  pass are looked at again by id, in every game tick (`RunPasses`, `LookAgain`). Without the game tick
+  counter there are only area passes.
+- `Step` accepts a body that was ready in 3 different game ticks. `extra_corpse_delay_s` counts only for
+  a body that was seen before it was ready, from its first ready look on. Leaving and coming back
+  restarts the 3 looks, never the wait. The same goes for rights that are missing for a moment.
+- The loot event follows 500 ms after the accept. With `fast_second_phase` it follows as soon as the
+  `RandomLootLock` proves the roll. The setting stays off until the time between the accept and the roll
+  is known from the game: `roll=` in the attempt line.
+- All targets of a pass are looked at first. Those that can act are sorted by distance, then by how long
+  they have been ready, and only they use up events. The last event of a pass is kept for a loot event
+  that is due.
+- 3 accepts at least 3 s apart and 30 s in total, then `gave_up`. Another attempt needs the player to
+  leave the radius for more than 300 ms. `HandledRecord` stays the only gate against a second take.
+- The clock is `QueryPerformanceCounter` (`g_clockUs`); a pass still adds at most 200 ms.
+
+Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
+
+| Trace | Accept, 1.0.0 | Accept, 2.0.0 | Loot event, 1.0.0 | Loot event, 2.0.0 |
+|---|---|---|---|---|
+| old corpse | 1050 / 1100 / 1100 | 83 / 133 / 133 | 1566 / 1616 / 1616 | 600 / 650 / 650 |
+| 10 at once | 1250 / 1484 / 1500 | 117 / 184 / 200 | 1766 / 2200 / 2216 | 634 / 700 / 716 |
+| 30 at once | 2250 / 3634 / 3700 | 200 / 333 / 366 | 2766 / 4150 / 4216 | 717 / 850 / 883 |
+
+**Exclusion list.** `LootFilter::Check` is the only decision.
+
+- Loose items: hook A asks before the candidate slot is used. Hook N asks for every item in every call of
+  our player while the key is not held, so the game's own pickup obeys the list as well
+  (`filter_game_pickup`), also with a menu open and with all rows off.
+- Corpses and chests: before the accept, and again right before the loot event over all 8 slots. With a
+  list, a body also needs the proof of the roll. What is left because of the list stays left for the
+  session, also if the list changes. If the list gets its first item during a pass, a loot event without
+  the proof waits.
+- Plants have no slots. `kPlantItems` says what each of 247 wild plants can give: the items of its
+  `DefaultInventory` resource (type 0x3EB1BC48) and of its `RuntimePickupItem`. The two bones pickups have
+  another source and are not in it.
+
+**Partial stacks.** The game's `canTake` accepts a stack when a part of it fits, takes the part and removes
+the item. A stub behind the check (at 0x2C5341) refuses that for players with rules
+(`protect_partial_stacks`). One item is taken per call and player, the next one after it has arrived,
+because the bag does not count items that are still flying. The rule needs a call that may collect
+(`kCollect`). With a menu open or every row off only the list applies, and the game takes a part.
+
+**Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
+`shelf_rays` tries 0.05/0.05 and 0.6/0.1 m for an item that is only blocked by sight, at most 6 tries
+within 3 m. The two offsets are in our stub
+page and are the game's own values outside of a call of a player with rules, also after a fault.
+
+**Log.** `attempt ...` per corpse, chest and plant, `item ...` per loose item and reason. Then ` | ` and the
+old details. The engine knows no item names (`name=-`). What the game drops before our hook (near a base)
+can't be seen and has no line.
+
+Not tried in the game yet. Open there: the time until the roll, the shelf rays, and whether the rest of a
+stack is really lost without the guard.

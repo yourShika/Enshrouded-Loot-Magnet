@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "file": "loot_settings.json",
+      "key": "ground_pickables",
+      "type": "bool",
+      "label": {
+        "de": "Alles vom Boden aufsammeln"
+      },
+      "help": {
+        "de": "Lose Gegenstände und Wildpflanzen in deiner Nähe."
+      },
+      "default": false,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "mined_drops",
+      "type": "bool",
+      "label": {
+        "de": "Nur selbst Abgebautes"
+      },
+      "help": {
+        "de": "Erz, Holz und Stein vom Abbauen. Ist ein anderer Spieler näher als 15 Meter, bleibt es liegen."
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "enemy_corpses",
+      "type": "bool",
+      "label": {
+        "de": "Gegner automatisch plündern"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "world_chests",
+      "type": "bool",
+      "label": {
+        "de": "Truhen und Behälter leeren"
+      },
+      "help": {
+        "de": "Nur unverschlossene Truhen der Welt, nie deine eigenen Lager."
+      },
+      "default": false,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "ground_radius_m",
+      "type": "float",
+      "label": {
+        "de": "Reichweite am Boden (Meter)"
+      },
+      "default": 8.0,
+      "min": 2.0,
+      "max": 15.0,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "drops_radius_m",
+      "type": "float",
+      "label": {
+        "de": "Reichweite für Abgebautes (Meter)"
+      },
+      "default": 8.0,
+      "min": 2.0,
+      "max": 15.0,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "corpse_radius_m",
+      "type": "float",
+      "label": {
+        "de": "Reichweite bei Gegnern (Meter)"
+      },
+      "default": 6.0,
+      "min": 2.0,
+      "max": 12.0,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "chest_radius_m",
+      "type": "float",
+      "label": {
+        "de": "Reichweite bei Truhen (Meter)"
+      },
+      "default": 4.0,
+      "min": 2.0,
+      "max": 8.0,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "filter_game_pickup",
+      "type": "bool",
+      "label": {
+        "de": "Ausschlüsse gelten auch für das Spiel selbst"
+      },
+      "help": {
+        "de": "An: Auch das Spiel sammelt ausgeschlossene Gegenstände nicht mehr von selbst ein. Mit E geht es immer."
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "hide_hold_e_prompt",
+      "type": "bool",
+      "label": {
+        "de": "Hinweis „E halten“ ausblenden"
+      },
+      "help": {
+        "de": "Nur solange „Alles vom Boden aufsammeln“ an ist und die Ausschlussliste leer ist."
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "loot_menu.json",
+      "key": "menu_key",
+      "type": "key",
+      "label": {
+        "de": "Taste für das Menü"
+      },
+      "default": "F9",
+      "live": true
+    },
+    {
+      "file": "loot_menu.json",
+      "key": "position",
+      "type": "enum",
+      "label": {
+        "de": "Platz des Menüs"
+      },
+      "help": {
+        "de": "left-center = links Mitte, left-top = links oben, left-bottom = links unten, center = Mitte, right-center = rechts Mitte."
+      },
+      "default": "left-center",
+      "values": [
+        "left-center",
+        "left-top",
+        "left-bottom",
+        "center",
+        "right-center"
+      ],
+      "live": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "extra_corpse_delay_s",
+      "type": "float",
+      "label": {
+        "de": "Zusätzliche Wartezeit bei Gegnern (Sekunden)"
+      },
+      "help": {
+        "de": "Gilt nur für Gegner, die gerade erst besiegt wurden."
+      },
+      "default": 0.0,
+      "min": 0.0,
+      "max": 5.0,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "protect_partial_stacks",
+      "type": "bool",
+      "label": {
+        "de": "Keine angebrochenen Stapel aufheben"
+      },
+      "help": {
+        "de": "Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, solange der Mod sammelt. Bei offenem Menü, mit gedrücktem E und wenn alle Schalter aus sind, gelten die Regeln des Spiels. Aus: Das Spiel nimmt, was passt, und der Rest kann verloren gehen."
+      },
+      "default": true,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "fast_second_phase",
+      "type": "bool",
+      "label": {
+        "de": "Gegner noch schneller plündern (Versuch)"
+      },
+      "help": {
+        "de": "Im Spiel noch nicht geprüft."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "shelf_rays",
+      "type": "bool",
+      "label": {
+        "de": "Gegenstände in Regalen besser finden (Versuch)"
+      },
+      "help": {
+        "de": "Im Spiel noch nicht geprüft."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "loot_settings.json",
+      "key": "debug_logging",
+      "type": "bool",
+      "label": {
+        "de": "Ausführliches Protokoll"
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    }
+  ]
+}

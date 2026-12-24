@@ -1,0 +1,32 @@
+// Version resource of loot_mod.dll. LOOT_MOD_VERSION and LOOT_MOD_VERSION_NUMBERS come from
+// assets/loot_mod/mod.json (loot_mod.vcxproj).
+#include <winres.h>
+
+#define TEXT2(x) #x
+#define TEXT1(x) TEXT2(x)
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION LOOT_MOD_VERSION_NUMBERS
+PRODUCTVERSION LOOT_MOD_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Enshrouded Loot Magnet"
+            VALUE "FileVersion", TEXT1(LOOT_MOD_VERSION)
+            VALUE "InternalName", "loot_mod"
+            VALUE "LegalCopyright", "yourShika"
+            VALUE "OriginalFilename", "loot_mod.dll"
+            VALUE "ProductName", "Enshrouded Loot Magnet"
+            VALUE "ProductVersion", TEXT1(LOOT_MOD_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

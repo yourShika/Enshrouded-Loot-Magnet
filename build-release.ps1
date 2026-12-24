@@ -1,28 +1,33 @@
 <#
 .SYNOPSIS
-  Builds loot_mod.dll (Release x64), runs the offline tests and packs the release zip.
+  Builds the DLLs of Enshrouded Loot Magnet (Release x64), runs the offline tests and packs the zips.
 
 .DESCRIPTION
-  Run from a "Developer PowerShell for VS 2022" or a normal PowerShell; the script finds
-  Visual Studio 2022 (v143 toolset) with vswhere. Steps:
-    1. MSBuild loot_mod.vcxproj  -> build\x64\Release\mods\loot_mod.dll
-    2. cl tests\loot_core_test.cpp and tools\plan_check.cpp -> build\tests\
-    3. loot_core_test --no-exe (or with -ExeArgs, see tests\README.md)
-    4. tools\gen_loot_tables.py must reproduce src\loot\loot_tables.h (skipped without Python)
-    5. the DLL must not contain local paths (user or build folders)
-    6. dist\Enshrouded-Loot-Magnet-v<Version>.zip, and the SHA256 of the zip and the DLL in
-       dist\Enshrouded-Loot-Magnet-v<Version>.sha256.txt
+  Works in a normal PowerShell; it finds Visual Studio 2022 (v143 toolset) with vswhere. Steps:
+    1. sdk\SHA256SUMS: the frozen SDK files are unchanged
+    2. MSBuild for every loot_*.vcxproj that exists: loot_mod.dll, loot_layer.dll, loot_server.dll
+    3. the DLLs contain no local paths, all versions agree, loot_server.dll imports only KERNEL32
+    4. loot_core_test --no-exe (or with -ExeArgs, see tests\README.md), plan_check and the generated
+       tables, then every tests\*-tests.ps1
+    5. dist\:
+         Enshrouded-Loot-Magnet-v<version>-shroudtopia.zip   mods/loot_mod/... for the game folder
+         Enshrouded-Loot-Magnet-v<version>-esl.zip           package for the Enshrouded Modloader
+         Enshrouded-Loot-Magnet-Server-v<version>-esl.zip    the same for a server (with loot_server.dll)
+       and a .sha256.txt for each. esl.mod.json is made from packaging\...\esl.mod.template.json, the
+       version and the hashes of all files.
 
-.PARAMETER Version      Version for the zip name (default 1.0.0).
+  The version has one source: assets\loot_mod\mod.json. With the same compiler version, the same commit
+  gives the same zips, byte by byte, in any folder: the DLLs are built with /Brepro and /d1trimfile,
+  text files get LF line ends, entries a fixed time stamp.
+
 .PARAMETER SkipTests    Build and pack only.
 .PARAMETER NoZip        Do not pack.
 .PARAMETER LowPriority  Build with one core at idle priority (for example while the game runs).
-.PARAMETER ExeArgs      Arguments for loot_core_test instead of --no-exe (the four exe copies).
+.PARAMETER ExeArgs      Arguments for loot_core_test instead of --no-exe (the seven exe copies).
 .PARAMETER GameExe      Optional: run tools\plan_check.exe against this enshrouded.exe (read only).
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0",
     [switch]$SkipTests,
     [switch]$NoZip,
     [switch]$LowPriority,
@@ -33,14 +38,9 @@ param(
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
-
-function Find-VisualStudio {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: install Visual Studio 2022 with 'Desktop development with C++'." }
-    $path = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if (-not $path) { throw "No Visual Studio 2022 with the C++ x64 tools found." }
-    return $path
-}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$version = ([System.IO.File]::ReadAllText((Join-Path $root "assets\loot_mod\mod.json"), $utf8) | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "assets\loot_mod\mod.json has no version of the form x.y.z" }
 
 function Invoke-Checked([string]$what, [scriptblock]$block) {
     Write-Host "== $what" -ForegroundColor Cyan
@@ -48,134 +48,212 @@ function Invoke-Checked([string]$what, [scriptblock]$block) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" }
 }
 
-$vs = Find-VisualStudio
+function Get-Sha256([byte[]]$bytes) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) } finally { $sha.Dispose() }
+}
+
+# No user name, user folder or build folder in a DLL.
+function Test-NoLocalPaths([string]$path) {
+    $name = Split-Path -Leaf $path
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    $needles = @("\Users\", "/Users/", "scratchpad", $root, $env:USERPROFILE)
+    if ([Environment]::UserName.Length -ge 4) { $needles += [Environment]::UserName }
+    foreach ($text in [System.Text.Encoding]::ASCII.GetString($bytes), [System.Text.Encoding]::Unicode.GetString($bytes)) {
+        foreach ($needle in $needles | Where-Object { $_ }) {
+            if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$name contains '$needle' (a local path). Is /PDBALTPATH:%_PDB% still in its project?"
+            }
+        }
+        $path = [regex]::Match($text, '[A-Za-z]:\\[A-Za-z0-9_ .-]{2,}')
+        if ($path.Success) { throw "$name contains the path '$($path.Value)'." }
+    }
+}
+
+# --- 1. Frozen SDK
+Write-Host "== sdk\SHA256SUMS" -ForegroundColor Cyan
+foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $root "sdk\SHA256SUMS")) | Where-Object { $_.Trim() }) {
+    $hash, $name = $line -split '\s+\*?', 2
+    if ((Get-Sha256 ([System.IO.File]::ReadAllBytes((Join-Path $root "sdk\$name")))) -ne $hash) { throw "sdk\$name was changed" }
+}
+
+# --- 2. DLLs
+$installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
+$vswhere = Join-Path $installer "vswhere.exe"
+if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: install Visual Studio 2022 with 'Desktop development with C++'." }
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw "No Visual Studio 2022 with the C++ x64 tools found." }
 $msbuild = Join-Path $vs "MSBuild\Current\Bin\MSBuild.exe"
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
-# vcvars64.bat calls vswhere.exe through PATH.
-$env:PATH = "$env:PATH;" + (Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer")
+$env:PATH = "$env:PATH;$installer" # vcvars64.bat calls vswhere.exe
 
+$parallel = @("/m")
 if ($LowPriority) {
     (Get-Process -Id $PID).PriorityClass = "Idle"
     $parallel = @("/m:1", "/nr:false", "/p:CL_MPCount=1")
-} else {
-    $parallel = @("/m")
 }
+# No time stamps in objects and DLLs, for every project: the compiler and the linker read these. The
+# compiler names each anonymous namespace after the full path of its file, and the order of the functions
+# depends on that name: /d1trimfile takes the folder of this checkout off the path.
+$env:_CL_ = "/Brepro /d1trimfile:`"$root\\`""
+$env:_LINK_ = "/Brepro"
 
-# 1. DLL
-Invoke-Checked "MSBuild loot_mod.vcxproj (Release x64)" {
-    & $msbuild loot_mod.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /nologo /v:minimal @parallel
+$dlls = @{}
+foreach ($project in Get-ChildItem -LiteralPath $root -Filter "loot_*.vcxproj" -File | Sort-Object Name) {
+    $settings = @($project.Name, "/p:Configuration=Release", "/p:Platform=x64", "/p:PlatformToolset=v143", "/nologo")
+    Invoke-Checked "MSBuild $($project.Name)" { & $msbuild @settings /t:Rebuild /v:minimal @parallel }
+    $target = (& $msbuild @settings -getProperty:TargetPath | Out-String).Trim()
+    if (-not (Test-Path -LiteralPath $target)) { throw "missing $target" }
+    $dlls[$project.BaseName] = $target
 }
-$dll = Join-Path $root "build\x64\Release\mods\loot_mod.dll"
-if (-not (Test-Path $dll)) { throw "missing $dll" }
+$env:_CL_ = $null
+$env:_LINK_ = $null
 
-# 5. No local paths in the DLL (checked before the tests so that a bad build fails fast)
-Write-Host "== Checking the DLL for embedded paths" -ForegroundColor Cyan
-$bytes = [System.IO.File]::ReadAllBytes($dll)
-$ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-$unicode = [System.Text.Encoding]::Unicode.GetString($bytes)
-$userName = [Environment]::UserName
-$needles = @("\Users\", "/Users/", "scratchpad", $root, $env:USERPROFILE)
-if ($userName -and $userName.Length -ge 4) { $needles += $userName }
-foreach ($needle in $needles) {
-    if ([string]::IsNullOrEmpty($needle)) { continue }
-    if ($ascii.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-        $unicode.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        throw "loot_mod.dll contains '$needle' (a local path). Is /PDBALTPATH:%_PDB% still in loot_mod.vcxproj?"
+# --- 3. Checks
+$tests = Join-Path $root "build\tests"
+New-Item -ItemType Directory -Force $tests | Out-Null
+$common = "/nologo /O2 /EHsc /W4 /std:c++17 /I src /I include"
+Invoke-Checked "cl version_check" { cmd /c "`"$vcvars`" >nul && cl $common /MD /Fo:build\tests\ tools\version_check.cpp /Fe:build\tests\version_check.exe" }
+$reported = & (Join-Path $tests "version_check.exe") $dlls["loot_mod"]
+if ($LASTEXITCODE -ne 0 -or $reported -ne "loot_mod $version") { throw "GetMetaData says '$reported', mod.json says '$version'" }
+foreach ($name in $dlls.Keys | Sort-Object) {
+    Test-NoLocalPaths $dlls[$name]
+    $resource = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dlls[$name])
+    $numbers = "$($resource.FileMajorPart).$($resource.FileMinorPart).$($resource.FileBuildPart)"
+    if ($numbers -ne $version -or $resource.ProductVersion -ne $version) {
+        throw "$name.dll has the version resource $numbers / '$($resource.ProductVersion)', mod.json says '$version'"
     }
 }
-# Any absolute drive path (C:\..., D:\...) in either encoding.
-$drive = '[A-Za-z]:\\[A-Za-z0-9_ .-]{2,}'
-foreach ($text in @($ascii, $unicode)) {
-    $m = [regex]::Match($text, $drive)
-    if ($m.Success) { throw "loot_mod.dll contains the path '$($m.Value)'." }
+if ($dlls["loot_server"]) {
+    $imports = cmd /c "`"$vcvars`" >nul && dumpbin /nologo /imports `"$($dlls["loot_server"])`""
+    $modules = @($imports | ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1] } })
+    if ("$modules" -ne "KERNEL32.dll") { throw "loot_server.dll imports: $modules" }
 }
-Write-Host "   ok: no local paths"
+Write-Host "   ok: version $version, no local paths ($(($dlls.Keys | Sort-Object) -join ', '))"
+$haveMenu = (Test-Path "src\menu\loot_ui.cpp") -and $dlls["loot_layer"]
+if (-not $haveMenu) { Write-Warning "This tree has no menu (src\menu, loot_layer.vcxproj): the client packages are NOT for release." }
 
+# --- 4. Tests
 if (-not $SkipTests) {
-    # 2. Test programs
-    $tests = Join-Path $root "build\tests"
-    New-Item -ItemType Directory -Force $tests | Out-Null
-    $common = "/nologo /O2 /EHsc /W4 /std:c++17 /I src /I include"
-    $core = "cl $common /Fo:build\tests\ tests\loot_core_test.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp /Fe:build\tests\loot_core_test.exe"
-    $plan = "cl $common /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe"
-    Invoke-Checked "cl loot_core_test" { cmd /c "`"$vcvars`" >nul && $core" }
-    Invoke-Checked "cl plan_check" { cmd /c "`"$vcvars`" >nul && $plan" }
+    $sources = @("tests\loot_core_test.cpp", "tests\stubs\settings_v1.cpp", "tests\stubs\corpse_rules_v1.cpp")
+    $sources += "plan", "magnet", "interact", "settings", "patch", "mode", "identity", "engine" | ForEach-Object { "src\loot\loot_$_.cpp" }
+    Invoke-Checked "cl loot_core_test" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ $($sources -join ' ') /Fe:build\tests\loot_core_test.exe" }
+    Invoke-Checked "cl plan_check" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe" }
 
-    # 3. Core test
     [string[]]$testArgs = @("--no-exe")
     if ($ExeArgs.Count -gt 0) { $testArgs = $ExeArgs }
     Invoke-Checked "loot_core_test $($testArgs -join ' ')" { & (Join-Path $tests "loot_core_test.exe") @testArgs }
-
     if ($GameExe) {
         Invoke-Checked "plan_check (game exe, read only)" { & (Join-Path $tests "plan_check.exe") $GameExe }
     }
 
-    # 4. Generated tables
     $python = Get-Command python -ErrorAction SilentlyContinue
     if ($python) {
         # The generator writes LF; the checkout may have CRLF. Compare the text, then put the
         # original bytes back so the working tree stays clean.
         $tables = Join-Path $root "src\loot\loot_tables.h"
         $original = [System.IO.File]::ReadAllBytes($tables)
-        Invoke-Checked "gen_loot_tables.py" { & $python.Source -I tools\gen_loot_tables.py $root }
-        $before = [System.Text.Encoding]::ASCII.GetString($original).Replace("`r`n", "`n")
-        $after = [System.IO.File]::ReadAllText($tables).Replace("`r`n", "`n")
-        if ($before -ne $after) { throw "tools\gen_loot_tables.py changed src\loot\loot_tables.h: commit the regenerated file." }
-        [System.IO.File]::WriteAllBytes($tables, $original)
-        Write-Host "   ok: loot_tables.h is up to date"
+        try {
+            Invoke-Checked "gen_loot_tables.py" { & $python.Source -I tools\gen_loot_tables.py $root }
+            $after = [System.IO.File]::ReadAllText($tables)
+        } finally {
+            [System.IO.File]::WriteAllBytes($tables, $original)
+        }
+        if ([System.Text.Encoding]::ASCII.GetString($original).Replace("`r`n", "`n") -ne $after.Replace("`r`n", "`n")) {
+            throw "tools\gen_loot_tables.py changed src\loot\loot_tables.h: commit the regenerated file."
+        }
     } else {
         Write-Warning "Python not found: skipped the loot_tables.h check."
     }
+
+    foreach ($script in Get-ChildItem -LiteralPath (Join-Path $root "tests") -Filter "*-tests.ps1" -File | Sort-Object Name) {
+        $options = @()
+        if ($LowPriority -and (Get-Command $script.FullName).Parameters.ContainsKey("LowPriority")) { $options += "-LowPriority" }
+        Invoke-Checked "tests\$($script.Name)" { powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName @options }
+    }
+}
+
+# --- 5. Zips
+function Read-PackageFile([string]$path) {
+    if (-not [System.IO.Path]::IsPathRooted($path)) { $path = Join-Path $root $path }
+    if ($path -match '\.dll$') { return ,[System.IO.File]::ReadAllBytes($path) }
+    $text = [System.IO.File]::ReadAllText($path, $utf8).Replace("`r`n", "`n").Replace("@VERSION@", $version)
+    return ,$utf8.GetBytes($text)
+}
+
+function Write-Zip([string]$name, $files) {
+    $path = Join-Path $root "dist\$name.zip"
+    $stamp = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+    $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Create)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in $files.GetEnumerator()) {
+                $entry = $zip.CreateEntry($file.Key, [System.IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = $stamp
+                $out = $entry.Open()
+                try { $out.Write($file.Value, 0, $file.Value.Length) } finally { $out.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
+    $lines = @("$(Get-Sha256 ([System.IO.File]::ReadAllBytes($path)))  $name.zip")
+    foreach ($file in $files.GetEnumerator() | Where-Object { $_.Key -like "*.dll" }) { $lines += "$(Get-Sha256 $file.Value)  $(Split-Path -Leaf $file.Key)" }
+    [System.IO.File]::WriteAllText((Join-Path $root "dist\$name.sha256.txt"), ($lines -join "`n") + "`n", $utf8)
+    Write-Host "   dist\$name.zip"
+    $lines | ForEach-Object { Write-Host "     $_" }
+}
+
+# A package of the Enshrouded Modloader: the manifest in front, with the hash of every other file.
+function Write-EslZip([string]$name, [string]$template, $package) {
+    $hashes = @($package.GetEnumerator() | ForEach-Object { "    `"$($_.Key)`": `"$(Get-Sha256 $_.Value)`"" })
+    $manifest = $utf8.GetString((Read-PackageFile $template)).Replace('"files": {}', "`"files`": {`n" + ($hashes -join ",`n") + "`n  }")
+    $parsed = $manifest | ConvertFrom-Json
+    $listed = @($parsed.files.PSObject.Properties.Name)
+    if ($parsed.version -ne $version -or $listed.Count -ne $package.Count -or $parsed.entry.file -notin $listed -or $parsed.settings -notin $listed) {
+        throw "$template does not fit its package"
+    }
+    $files = [ordered]@{ "esl.mod.json" = $utf8.GetBytes($manifest) }
+    foreach ($file in $package.GetEnumerator()) { $files[$file.Key] = $file.Value }
+    Write-Zip $name $files
 }
 
 if (-not $NoZip) {
     Write-Host "== Packing" -ForegroundColor Cyan
     Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $dist = Join-Path $root "dist"
-    New-Item -ItemType Directory -Force $dist | Out-Null
-    $zip = Join-Path $dist "Enshrouded-Loot-Magnet-v$Version.zip"
-    if (Test-Path $zip) { Remove-Item $zip -Force }
-    $entries = [ordered]@{
-        "mods/loot_mod/loot_mod.dll"             = $dll
-        "mods/loot_mod/mod.json"                 = Join-Path $root "assets\loot_mod\mod.json"
-        "mods/loot_mod/LICENSE-THIRD-PARTY.md"   = Join-Path $root "docs\LICENSE-THIRD-PARTY.md"
-        # Prefixed, so they do not collide with the files of other mods extracted into the same folder.
-        "Enshrouded-Loot-Magnet-LICENSE.txt"     = Join-Path $root "LICENSE"
-        "Enshrouded-Loot-Magnet-INSTALL.txt"     = Join-Path $root "packaging\INSTALL.txt"
+    New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
+    $licence = Read-PackageFile "LICENSE"
+    $notices = Read-PackageFile "docs\LICENSE-THIRD-PARTY.md"
+    $runtime = [ordered]@{ "loot_mod.dll" = Read-PackageFile $dlls["loot_mod"] }
+    if ($dlls["loot_layer"]) {
+        $runtime["loot_layer.dll"] = Read-PackageFile $dlls["loot_layer"]
+        $runtime["loot_layer.json"] = Read-PackageFile "src\layer\loot_layer.json"
     }
-    # Fixed time stamps: the commit time in UTC, so the same commit gives the same zip and no
-    # local time zone ends up in it (zip entries store a plain date and time).
-    $stamp = [DateTimeOffset]::UtcNow
-    $git = Get-Command git -ErrorAction SilentlyContinue
-    if ($git) {
-        $unix = & $git.Source -C $root log -1 --format=%ct 2>$null
-        if ($LASTEXITCODE -eq 0 -and $unix) { $stamp = [DateTimeOffset]::FromUnixTimeSeconds([long]$unix).UtcDateTime }
+
+    # Shroudtopia: the documents have a prefix, because other mods use the same folder.
+    $files = [ordered]@{}
+    foreach ($file in $runtime.GetEnumerator()) { $files["mods/loot_mod/$($file.Key)"] = $file.Value }
+    $files["mods/loot_mod/mod.json"] = Read-PackageFile "assets\loot_mod\mod.json"
+    $files["Enshrouded-Loot-Magnet-LICENSE.txt"] = $licence
+    $files["Enshrouded-Loot-Magnet-THIRD-PARTY-NOTICES.md"] = $notices
+    $files["Enshrouded-Loot-Magnet-ANLEITUNG.txt"] = Read-PackageFile "packaging\ANLEITUNG-shroudtopia.txt"
+    Write-Zip "Enshrouded-Loot-Magnet-v$version-shroudtopia" $files
+
+    $documents = [ordered]@{ "LICENSE.txt" = $licence; "THIRD-PARTY-NOTICES.md" = $notices }
+    $package = [ordered]@{}
+    foreach ($file in $runtime.GetEnumerator()) { $package[$file.Key] = $file.Value }
+    $package["esl.settings.json"] = Read-PackageFile "packaging\esl.settings.json"
+    foreach ($file in $documents.GetEnumerator()) { $package[$file.Key] = $file.Value }
+    $package["ANLEITUNG.txt"] = Read-PackageFile "packaging\ANLEITUNG-esl.txt"
+    Write-EslZip "Enshrouded-Loot-Magnet-v$version-esl" "packaging\esl.mod.template.json" $package
+
+    if ($dlls["loot_server"]) {
+        $package = [ordered]@{ "loot_server.dll" = Read-PackageFile $dlls["loot_server"] }
+        $package["esl.settings.json"] = Read-PackageFile "packaging\server\esl.settings.json"
+        foreach ($file in $documents.GetEnumerator()) { $package[$file.Key] = $file.Value }
+        $package["ANLEITUNG.txt"] = Read-PackageFile "packaging\server\ANLEITUNG.txt"
+        Write-EslZip "Enshrouded-Loot-Magnet-Server-v$version-esl" "packaging\server\esl.mod.template.json" $package
+    } else {
+        Write-Warning "This tree has no loot_server.vcxproj: no server package."
     }
-    $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
-    try {
-        foreach ($name in $entries.Keys) {
-            $source = $entries[$name]
-            if (-not (Test-Path $source)) { throw "missing $source" }
-            $entry = $archive.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
-            $entry.LastWriteTime = $stamp
-            $out = $entry.Open()
-            try {
-                $bytes = [System.IO.File]::ReadAllBytes($source)
-                $out.Write($bytes, 0, $bytes.Length)
-            } finally {
-                $out.Dispose()
-            }
-        }
-    } finally {
-        $archive.Dispose()
-    }
-    Write-Host "   $zip"
-    $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $dllHash = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant()
-    $sums = @("$zipHash  $(Split-Path -Leaf $zip)", "$dllHash  loot_mod.dll")
-    $sums | Set-Content -LiteralPath (Join-Path $dist "Enshrouded-Loot-Magnet-v$Version.sha256.txt") -Encoding ascii
-    Write-Host "   zip SHA256 $zipHash"
 }
-Write-Host ("   dll SHA256 {0}" -f (Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant())
 Write-Host "done" -ForegroundColor Green

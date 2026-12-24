@@ -49,6 +49,15 @@ namespace LootPlan
 
     };
 
+    // Patched too, but not counted above: without one of them only its own function is off.
+    enum ExtraSiteId : int
+    {
+        kExtraRayPlayer = 0, // 0x2F51B8 (27410447), disp32 of addss xmm1,[0.25]: height of the sight ray at the player
+        kExtraRayItem,       // 0x2F51E8, disp32 of addss xmm4,[0.25]: ... and at the item
+        kExtraPartial,       // 0x2C5341, movzx eax,[rbx+10Eh] in canTake: the amount that is compared with what doesn't fit
+        kExtraCount
+    };
+
     struct Site
     {
         std::uint64_t rva = 0;
@@ -106,6 +115,9 @@ namespace LootPlan
         std::uint32_t acceptEvent = 0;         // 0x550 AcceptOfferedInteractionEvent
         std::uint32_t inventoryFull = 0;       // 0x560 InventoryFull
         std::uint32_t lootEvent = 0;           // 0x568 LootInteractionEvent
+        std::uint32_t playerOptions = 0;       // 0x80 the player's own settings, as sent by the client
+        std::uint32_t autoCollect = 0;         // 0x5B8 in them: u16, kAutoCollectBit
+        std::uint32_t keyInput = 0;            // 0x2F8 first argument of Plan::keyHeld
     };
 
     // Layout of the magnet's on-stack query result list (0x2F4B4B..0x2F4C38), relative to the list.
@@ -152,6 +164,10 @@ namespace LootPlan
     constexpr std::uint32_t kSceneIdBit = 0x80000000u;
     constexpr std::uint32_t kSceneIdKey = 0xFFF3FFFFu; // what stays the same
 
+    // The game's option "auto-collect loose loot", and the interact key for Plan::keyHeld.
+    constexpr std::uint16_t kAutoCollectBit = 0x1000;
+    constexpr std::uint8_t kInteractKey = 8;
+
     // Rights of a player: bits of keen::PlayerPermissions.
     constexpr std::uint8_t kRightAccessInventories = 0x02;
     constexpr std::uint8_t kRightEditBase = 0x04;
@@ -188,6 +204,10 @@ namespace LootPlan
         std::uint64_t hudFunction = 0;       // 0x2BB1F0 (root of the prompt site)
 
         Site sites[kSiteCount];
+        Site extras[kExtraCount];
+        bool raySites = false;               // both ray sites
+        bool partialSite = false;
+        std::uint64_t rayConstant = 0;       // 0x140295C (0.25, never edited)
         std::uint64_t helpers[kHelperTotal] = {};
 
         std::uint64_t skipTarget = 0;        // 0x2F56BA (A, B, N and the loop agree)
@@ -196,6 +216,7 @@ namespace LootPlan
         std::uint64_t hookBAfterGate = 0;    // 0x2F52CE (behind the gate: canTake, hook N)
         std::uint32_t gateSlot = 0;          // 0x5C8: rbp offset of the saved second argument (dl)
         std::uint64_t gateHelper = 0;        // 0x2C2540: computes that argument (body checked)
+        std::uint64_t keyHeld = 0;           // 0x47F890: bool held(input, key 8), of the gate helper and the magnet
         std::uint64_t nearTake = 0;          // 0x2F52EC
         std::uint64_t nearPull = 0;          // 0x2F5393
         std::uint64_t boxConstant = 0;       // 0x1405BCC (7.0, never edited)
@@ -242,6 +263,10 @@ namespace LootPlan
     // Name of the descriptor slot that maps to a record offset ("" if none). out >= 96 chars.
     bool RecordNameForOffset(const MinimapImage::ImageView& image, std::uint64_t descriptorRva,
         std::uint32_t baseOffset, std::uint32_t offset, char* out, std::size_t outSize);
+
+    // Entry index of the name list at descriptor + listOffset ({char*, length}[] and a count).
+    bool DescriptorName(const MinimapImage::ImageView& image, std::uint64_t descriptorRva, std::uint32_t listOffset,
+        std::uint32_t index, char* out, std::size_t outSize);
 
     // Root (primary) function through the in-process unwinder (RtlLookupFunctionEntry, chained
     // unwind info followed). 0 if unknown.

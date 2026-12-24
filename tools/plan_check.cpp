@@ -116,6 +116,10 @@ int main(int argc, char** argv)
         static_cast<unsigned long long>(plan.magnet), static_cast<unsigned long long>(plan.magnetCallSite),
         plan.worldTracking ? 1 : 0, plan.rightsHelper != 0 ? 1 : 0, plan.rightsTest ? 1 : 0, plan.slotLayout ? 1 : 0,
         plan.sceneIds ? 1 : 0);
+    std::printf("extras: ray=%s (0x%llX, 0x%llX) partial=%s (0x%llX)\n", plan.raySites ? "ok" : "FAIL",
+        static_cast<unsigned long long>(plan.extras[LootPlan::kExtraRayPlayer].rva),
+        static_cast<unsigned long long>(plan.extras[LootPlan::kExtraRayItem].rva), plan.partialSite ? "ok" : "FAIL",
+        static_cast<unsigned long long>(plan.extras[LootPlan::kExtraPartial].rva));
     std::printf(all ? "result: every feature resolved\n" : "result: NOT every feature resolved - the mod turns the affected rows off\n");
     return all ? 0 : 1;
 }

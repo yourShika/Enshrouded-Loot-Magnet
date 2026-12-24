@@ -145,6 +145,7 @@ namespace LootPlan
         constexpr std::uint32_t kRangeSize = 0x27;
         constexpr std::uint32_t kRangeSettingsDisp = 0x03;   // record+80h
         constexpr std::uint32_t kRangeFlagDisp = 0x0F;       // +5B8h
+        constexpr std::uint32_t kRangeKeyDisp = 0x18;        // record+2F8h
         constexpr std::uint32_t kRangeInputCall = 0x1E;      // E8 -> 0x47F890 "input 8 held"
 
         // 0x2F57B3, right before kPatCleanup: the magnet toggles PlayerState+34h bit 80h ("loose
@@ -203,6 +204,15 @@ namespace LootPlan
         // 0x2BE710 (AutolootCoop 9d28): HUD "Hold E" bit test; the je byte is at +0x0B.
         constexpr const char* kPatPrompt = "48 8B 85 ?? ?? ?? ?? F6 40 34 80 ?? ?? 48 8B 8D ?? ?? ?? ?? B2 12 E8";
         constexpr std::uint32_t kPromptSite = 0x0B;
+
+        // The heights of the sight ray over the player (addss xmm1) and the item (addss xmm4, 0x30 on).
+        constexpr const char* kPatRay = "F3 0F 58 0D ?? ?? ?? ?? F3 48 0F 2A 5D ?? 0F 57 F6 F3 41 0F 59 EA";
+        constexpr std::uint32_t kRayItem = 0x30;
+        constexpr float kRayOffset = 0.25f;
+
+        // canTake: movzx eax,[rbx+10Eh]; cmp [rsp+58h],eax; jae (some of it doesn't fit).
+        constexpr const char* kPatPartial = "0F B7 83 0E 01 00 00 39 44 24 58 73";
+        constexpr std::uint8_t kPartialLength = 7;
 
         // 0x2C32C0 (AutolootCoop a130): AcceptOfferedInteractionEvent allocator.
         constexpr const char* kPatAccept =
@@ -451,9 +461,8 @@ namespace LootPlan
         // before the magnet call and the whole helper, and that both read the same fields and the
         // same input function as the magnet itself. nullptr = ok, else what differs.
         const char* CheckGateArgument(const ImageView& image, std::uint64_t magnetCall, std::uint64_t rangeSite,
-            std::uint64_t reachSite, std::uint64_t& helper)
+            std::uint64_t reachSite, Plan& plan)
         {
-            helper = 0;
             MinimapImage::BytePattern caller, body, range, reach;
             MinimapImage::ParsePattern(kPatGateCaller, caller);
             MinimapImage::ParsePattern(kPatGateHelper, body);
@@ -472,19 +481,23 @@ namespace LootPlan
                 return "the function that computes it (0x2C2540) differs";
             std::int32_t stateSlot = 0;
             std::int8_t settingsSlot = 0, recordSlot = 0;
-            std::uint32_t settings = 0, state = 0, flag = 0, helperFlag = 0;
+            std::uint32_t settings = 0, state = 0, flag = 0, helperFlag = 0, keys = 0;
             std::uint64_t input = 0, helperInput = 0;
             if (!ReadS32(image, call + kGateStateDisp, stateSlot) || !image.ReadRva(call + kGateSettingsDisp8, settingsSlot) ||
                 !image.ReadRva(call + kGateRecordDisp8, recordSlot) || !ReadU32(image, rangeSite + kRangeSettingsDisp, settings) ||
                 !ReadU32(image, reachSite + kReachStateDisp, state) || !ReadU32(image, rangeSite + kRangeFlagDisp, flag) ||
-                !ReadU32(image, target + kGateHelperFlagDisp, helperFlag) ||
+                !ReadU32(image, target + kGateHelperFlagDisp, helperFlag) || !ReadU32(image, rangeSite + kRangeKeyDisp, keys) ||
                 !CallTarget(image, rangeSite + kRangeInputCall, input) || !JmpTarget(image, target + kGateHelperInputJmp, helperInput))
                 return "its fields could not be read";
             if (static_cast<std::int64_t>(stateSlot) - recordSlot != static_cast<std::int64_t>(state) ||
                 static_cast<std::int64_t>(settingsSlot) - recordSlot != static_cast<std::int64_t>(settings) || helperFlag != flag ||
                 helperInput != input)
                 return "it reads other fields than the magnet";
-            helper = target;
+            plan.gateHelper = target;
+            plan.keyHeld = input;
+            plan.offsets.playerOptions = settings;
+            plan.offsets.autoCollect = flag;
+            plan.offsets.keyInput = keys;
             return nullptr;
         }
 
@@ -650,6 +663,44 @@ namespace LootPlan
             return FindOne(image, magnet, kMagnetScan, pattern, rva) == 1 && MinimapImage::FunctionRootRva(image, rva) == magnet;
         }
 
+        // Between hooks A and B: addss with the same 0.25 for both ends of the ray.
+        bool ResolveRaySites(const ImageView& image, Plan& plan)
+        {
+            std::uint64_t rva = 0, player = 0, item = 0;
+            float value = 0.0f;
+            if (!FindInMagnet(image, plan.magnet, kPatRay, rva) || rva <= plan.sites[kSiteHookA].rva ||
+                rva + kRayItem + 8 > plan.sites[kSiteHookB].rva)
+                return false;
+            const std::uint8_t* second = image.At(rva + kRayItem, 4);
+            if (second == nullptr || second[0] != 0xF3 || second[1] != 0x0F || second[2] != 0x58 || second[3] != 0x25 ||
+                !RipTarget(image, rva + 4, rva + 8, player) || !RipTarget(image, rva + kRayItem + 4, rva + kRayItem + 8, item) ||
+                player != item || !ReadFloatAt(image, player, value) || value != kRayOffset)
+                return false;
+            plan.rayConstant = player;
+            const std::uint64_t sites[] = { rva + 4, rva + kRayItem + 4 };
+            for (int i = 0; i < 2; ++i)
+            {
+                Site& site = plan.extras[kExtraRayPlayer + i];
+                CopySite(image, site, sites[i], 4);
+                site.writeLength = 4;
+                site.functionRoot = plan.magnet;
+            }
+            return true;
+        }
+
+        bool ResolvePartialSite(const ImageView& image, std::uint64_t textStart, std::size_t textSize, Plan& plan)
+        {
+            std::uint64_t rva = 0;
+            if (FindOne(image, textStart, textSize, kPatPartial, rva) != 1 || plan.helpers[kHelperCanTake] == 0 ||
+                MinimapImage::FunctionRootRva(image, rva) != plan.helpers[kHelperCanTake])
+                return false;
+            Site& site = plan.extras[kExtraPartial];
+            CopySite(image, site, rva, kPartialLength);
+            site.writeLength = kPartialLength;
+            site.functionRoot = plan.helpers[kHelperCanTake];
+            return true;
+        }
+
         // Where the magnet reads what an entity picks up as. The two functions that the resolver
         // calls tell the accessors apart. None of this depends on hook A or B. nullptr = ok, else
         // what differs (then nothing is stored).
@@ -805,6 +856,17 @@ namespace LootPlan
         return false;
     }
 
+    bool DescriptorName(const ImageView& image, std::uint64_t descriptorRva, std::uint32_t listOffset, std::uint32_t index,
+        char* out, std::size_t outSize)
+    {
+        std::uint64_t pointer = 0, entries = 0;
+        if (descriptorRva == 0 || !image.ReadRva(descriptorRva + listOffset, pointer) ||
+            !image.ReadRva(descriptorRva + listOffset + 8, entries) || pointer <= image.runtimeBase ||
+            pointer - image.runtimeBase >= image.size || index >= entries || entries >= 64)
+            return false;
+        return ReadNameAt(image, pointer - image.runtimeBase + 16ull * index, out, outSize);
+    }
+
     std::uint64_t FunctionRootInProcess(std::uint64_t rva)
     {
         const auto exeBase = reinterpret_cast<std::uint64_t>(GetModuleHandleW(nullptr));
@@ -840,9 +902,9 @@ namespace LootPlan
                     static_cast<unsigned long long>(plan.magnet));
             return false;
         }
-        for (int i = 0; i < kSiteCount; ++i)
+        for (int i = 0; i < kSiteCount + kExtraCount; ++i)
         {
-            const Site& site = plan.sites[i];
+            const Site& site = i < kSiteCount ? plan.sites[i] : plan.extras[i - kSiteCount];
             if (site.rva == 0)
                 continue;
             const std::uint64_t root = FunctionRootInProcess(site.rva);
@@ -1351,7 +1413,7 @@ namespace LootPlan
         {
             const std::uint64_t cleanup = plan.sites[kSiteListRelease].rva;
             const char* problem = CheckGateArgument(image, plan.magnetCallSite, rangeSite,
-                cleanup > kReachBitSize ? cleanup - kReachBitSize : 0, plan.gateHelper);
+                cleanup > kReachBitSize ? cleanup - kReachBitSize : 0, plan);
             if (problem != nullptr)
             {
                 Fail(plan, kFeatureLoose, "the collect gate's argument is not the expected one: %s", problem);
@@ -1706,6 +1768,12 @@ namespace LootPlan
             plan.failedFeatures |= kFeaturePass;
         if (plan.conflict)
             plan.okFeatures &= kFeatureEntry; // nothing may be installed next to another mod's patches
+
+        if (looseOk && !plan.conflict)
+        {
+            plan.raySites = ResolveRaySites(image, plan);
+            plan.partialSite = ResolvePartialSite(image, textStart, static_cast<std::size_t>(textSize), plan);
+        }
 
         for (int i = 0; i < kSiteCount; ++i)
             if (plan.sites[i].rva != 0)

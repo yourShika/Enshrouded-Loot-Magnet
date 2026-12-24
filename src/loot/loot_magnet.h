@@ -1,24 +1,32 @@
 #pragma once
 
 // Magnet entry wrapper, the C side of hooks A and N, the loose-item classifier and repeat
-// filter, the player ring and the local-player rule (docs/loot-menu.md 2.0.1, 2.1, 2.5).
-// The pure parts (LooseCache, Classify, LooseRadius, IdentifyLocalPlayer) take the clock as an
-// argument so tests/loot_core_test.cpp can drive them; the hook functions use GetTickCount().
+// filter and the player ring (docs/loot-menu.md 2.0.1, 2.1). Client and server builds use it.
+// Who may collect, and by which rules, is asked for every call: g_policy (loot/player_policy.h).
+// What is remembered about a player is in LootInteract::PlayerState. The globals here are facts
+// about the exe, switches of the whole engine and counters, never one player's settings.
+// The pure parts (LooseCache, Classify, LooseRadius) take the clock as an argument so
+// tests/loot_core_test.cpp can drive them; the hook functions use GetTickCount().
 
 #include "loot/loot_patch.h"
 #include "loot/loot_plan.h"
+#include "loot/player_policy.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 
+namespace LootEngine
+{
+    struct SeenItem;
+}
+
 namespace LootRuntime
 {
-    // Row bits (same order as EmbervaleLoot::Row).
-    constexpr std::uint32_t kRowGroundBit = 1u << 0;
-    constexpr std::uint32_t kRowDropsBit = 1u << 1;
-    constexpr std::uint32_t kRowCorpsesBit = 1u << 2;
-    constexpr std::uint32_t kRowChestsBit = 1u << 3;
+    constexpr std::uint32_t kRowGroundBit = LootCore::kGround;
+    constexpr std::uint32_t kRowDropsBit = LootCore::kMinedDrops;
+    constexpr std::uint32_t kRowCorpsesBit = LootCore::kEnemyCorpses;
+    constexpr std::uint32_t kRowChestsBit = LootCore::kWorldChests;
 
     // ---- typed game helpers (MSVC x64 ABI, resolved by LootPlan) ----
     using PlayerIdFn = std::uint32_t* (*)(void* world, void* out);
@@ -36,7 +44,8 @@ namespace LootRuntime
     using ActorStateFn = bool (*)(const void* actor, std::uint8_t state);
     using RightsFn = std::uint8_t* (*)(std::uint8_t* out, std::uint32_t playerId, const void* infos);
     using KnowledgeFn = void (*)(void* list, void* world, std::uint64_t accessor, std::uint32_t entity);
-    using MagnetFn = void (*)(void* record, std::uintptr_t holdE);
+    using KeyHeldFn = bool (*)(const void* input, std::uint8_t key);
+    using MagnetFn = void (*)(void* record, std::uintptr_t gate);
 
     struct GameFns
     {
@@ -56,6 +65,7 @@ namespace LootRuntime
         KnowledgeFn knowledge = nullptr;
         ActorStateFn actorState = nullptr;
         RightsFn rights = nullptr; // only if the plan proved it
+        KeyHeldFn keyHeld = nullptr;
     };
 
     // What the plan confirmed for the pass. Filled with g_fns.
@@ -117,25 +127,17 @@ namespace LootRuntime
     extern LootPatch::StubData* g_data;   // RW data page (nullptr until installed)
     extern MagnetFn g_trampoline;         // runs the vanilla magnet
 
+    // Set by the worker before the entry jump is written.
+    extern LootCore::PolicyFn g_policy;
+    extern int g_maxPlayers;              // 1..kMaxPlayers
+    extern std::uint32_t g_eventsPerTick; // accept and loot events of all players per game tick
+    extern void (*g_seen)(std::uint32_t playerId, const LootEngine::SeenItem& item); // may be null
+
     // Published by the worker, read by the hooks (single stores, relaxed loads).
-    extern std::atomic<std::uint32_t> g_effective;      // effective row bits
-    extern std::atomic<std::uint32_t> g_looseInstalled; // box + A/B/N patched
+    extern std::atomic<std::uint32_t> g_passThrough;    // every hook does only the game's own work
+    extern std::atomic<std::uint32_t> g_looseInstalled; // box + A/B/N patched; stays 1, also when nothing is extended any more
     extern std::atomic<std::uint32_t> g_passEnabled;    // interact pass may run (feature ok)
     extern std::atomic<std::uint32_t> g_plantsAllowed;  // plant part of row 1
-    extern std::atomic<std::uint32_t> g_uiOpen;         // world map / cursor UI
-    // (world generation << 32) | local player id, one atomic value; 0 = nobody. A magnet call has
-    // local rights only if both match, so an id identified in an earlier world has none in a new
-    // one even before the worker runs.
-    extern std::atomic<std::uint64_t> g_localIdentity;
-    constexpr std::uint64_t PackIdentity(std::uint32_t world, std::uint32_t playerId)
-    {
-        return world == 0 || playerId == 0 ? 0 : (static_cast<std::uint64_t>(world) << 32) | playerId;
-    }
-    extern std::atomic<float> g_groundRadius;
-    extern std::atomic<float> g_dropsRadius;
-    extern std::atomic<float> g_corpseRadius;
-    extern std::atomic<float> g_chestRadius;
-    extern std::atomic<std::uint32_t> g_corpseDelayMs;
     extern std::atomic<std::uint32_t> g_debug;
 
     // Written by the wrapper, read by the worker.
@@ -148,7 +150,7 @@ namespace LootRuntime
     extern std::atomic<std::uint32_t> g_unknownRoles;      // calls with another role: vanilla, no evidence
     extern std::atomic<std::uint32_t> g_worldLockBusy;     // server calls that could not be recorded: vanilla
     extern std::atomic<std::uint32_t> g_entryFaults;     // SEH faults in the wrapper's own reads (all rows off)
-    extern std::atomic<std::uint32_t> g_looseFaults;     // SEH faults in hook A classification (rows 1/2 loose part off)
+    extern std::atomic<std::uint32_t> g_looseFaults;     // SEH faults in hook A classification: nothing is extended any more, the list holds
     extern std::atomic<std::uint32_t> g_passFaults;      // SEH faults in the interact pass (pass rows off)
     extern std::atomic<std::uint32_t> g_passLatchedOff;  // 1 after any pass fault; never cleared (R2-3)
     extern std::atomic<std::uint32_t> g_lockQueryOff;    // 1 after a fault in the RandomLootLock query (row 4 off); never cleared
@@ -156,14 +158,31 @@ namespace LootRuntime
     extern std::atomic<std::uint32_t> g_rightsSeen;      // last read of our rights in this world: 0 = none yet, kRightsKnown | value, kRightsUnknown
     constexpr std::uint32_t kRightsKnown = 0x100, kRightsUnknown = 0x200;
     extern std::atomic<std::uint32_t> g_missingAccessors; // AccessorBit: was null when it was needed
+    extern std::atomic<std::uint32_t> g_inputOff;        // 1 after a fault in ReadInput: the key counts as held, so no extension and no list; never cleared
+    extern std::atomic<std::uint32_t> g_overlapSeen;     // 1 = two magnet calls ran at once: nothing is extended any more
+    extern std::atomic<std::uint32_t> g_skippedSources;  // corpses, chests and plants left alone because of a list
     extern std::atomic<std::uint32_t> g_itemReadOff;     // 1 after a fault in ReadItem (log data, quick retries); never cleared
+    // The thread that uses what all players share (the item slot of the stubs, the handled record) and
+    // the players' tables. Taken for an extended call and for a pass, never waited for: a call that
+    // finds it taken does only the game's own work.
     extern volatile LONG g_passOwner;
+
+    // LootEngine::Options as the hooks read them, and which extra sites are written.
+    extern std::atomic<std::uint32_t> g_filterGamePickup, g_protectStacks, g_shelfRays, g_fastSecondPhase;
+    extern std::atomic<std::uint32_t> g_raysInstalled, g_partialInstalled;
+    // Calls of a player with rules that found no room for them (more than kWatchSlots calls at once):
+    // the game's own pickup was not filtered in them.
+    extern std::atomic<std::uint32_t> g_watchFull;
 
     // The accessor, or 0 if it is missing (kept for the log). Inside the caller's guarded block.
     std::uint64_t KnownAccessor(const void* record, std::uint32_t offset, AccessorBit bit);
-    // The rights of the local player of this call, right now. Guarded: a fault turns off only this
+    // The rights of the player of this call, right now. Guarded: a fault turns off only this
     // reader, until the game is restarted.
     Rights ReadRights(const void* record, std::uint32_t playerId);
+    // MagnetCall::interactHeld and autoCollect, as the magnet itself reads them (CONTRACTS.md 8.4).
+    // Its second argument is no help: with the option on, it is set without any key. Unknown = key
+    // held, option off: then loose items are left to the game.
+    void ReadInput(const void* record, LootCore::MagnetCall& call);
 
     // ---- debug counters (relaxed) ----
     struct Counters
@@ -174,11 +193,16 @@ namespace LootRuntime
         std::atomic<std::uint32_t> chestHit{ 0 }, lockedSkip{ 0 }, corpseHit{ 0 }, plantHit{ 0 }, cropRefused{ 0 };
         std::atomic<std::uint32_t> queryResults{ 0 }, budgetStops{ 0 };
         std::atomic<std::uint32_t> lockQueries{ 0 };   // RandomLootLock queries (only near an event)
-        std::atomic<std::uint32_t> dropsYielded{ 0 };  // host: DROP items nearer to another player, not extended
+        std::atomic<std::uint32_t> dropsYielded{ 0 };  // DROP items with another player near, not extended
         std::atomic<std::uint32_t> foreignOwned{ 0 };  // pass: offers owned by another player, left alone
+        std::atomic<std::uint32_t> filtered{ 0 };      // loose items not extended because of a list
+        std::atomic<std::uint32_t> filteredGame{ 0 };  // the game's own pickup, stopped by a list
+        std::atomic<std::uint32_t> heldBack{ 0 };      // takes that wait for an earlier one (kTakeWaitMs)
+        std::atomic<std::uint32_t> callsUnidentified{ 0 }, callsMenuOpen{ 0 }, callsKeyHeld{ 0 }, callsWithRules{ 0 };
         std::atomic<std::uint32_t> rightsBlocked{ 0 }; // passes in which an entity got no event for lack of rights
-        std::atomic<std::int64_t> lastPos[3]{};     // the local magnet [record+0x28] position
+        std::atomic<std::int64_t> lastPos[3]{};     // [record+0x28] of the last call with a policy
         std::atomic<std::uint32_t> lastPosTick{ 0 };
+        std::atomic<std::uint32_t> lastPlayer{ 0 }; // and its player
     };
     extern Counters g_counters;
 
@@ -228,7 +252,19 @@ namespace LootRuntime
         kNoItemId,
         kCanTakeUnknown,     // data unreadable, missing, or amount 0 (always refused)
         kHookNReached,
+        kPartialRefused,     // only a part of the stack fits (Options::protectPartialStacks)
         kLooseOutcomes
+    };
+
+    // Why an item was left, for the log (CONTRACTS.md 10.4). The game leaves out items near a base
+    // before hook A: those are never seen here.
+    enum LooseReason : std::uint8_t
+    {
+        kReasonUnknown = 0,
+        kReasonOutOfRadius, kReasonVanillaOnly, kReasonRowOff, // only with debug logging
+        kReasonNoEditWorld, kReasonSightBlocked, kReasonInventoryFull, kReasonPartialStack, kReasonExcluded, kReasonListPaused,
+        kReasonUnreadable, kReasonCandidateCap, kReasonRepeatFilter, kReasonOtherPlayer,
+        kLooseReasons
     };
 
     // One try: an item extended in one magnet call. Values only, no pointers.
@@ -250,8 +286,16 @@ namespace LootRuntime
         std::uint8_t cls = 0;
         LooseOutcome outcome = kStoppedUnknown;
         std::uint8_t events = 0;   // loot events let through for this item so far
+        bool partial = false;      // canTake refused it only because a part doesn't fit
+        float height = 0.0f;       // above the player
+        std::uint8_t rays = 0;     // tries with other ray heights in this approach
+        LooseReason reason = kReasonUnknown;
+        bool laterTaken = false;   // the line of an item that was left before and is taken now
     };
-    static_assert(kLooseOutcomes <= 8, "LooseCache::Entry::outcomes");
+    LooseReason ReasonOf(const LooseTry& t);
+    // Unreadable or missing data is no answer. With an empty list the item doesn't matter.
+    LootFilter::Verdict CheckItem(const LootFilter::ItemFilter* filter, const LooseTry& t);
+    static_assert(kLooseOutcomes <= 16 && kLooseReasons <= 16, "LooseCache::Entry::outcomes and reasons");
     LooseOutcome OutcomeOf(const LooseTry& t, bool rightsTest);
     // Only such a result allows quick retries. Without an item id or amount, canTake would refuse it.
     inline bool ConfirmedSightBlock(const LooseTry& t)
@@ -277,7 +321,7 @@ namespace LootRuntime
     class LooseRing
     {
     public:
-        static constexpr std::uint32_t kSize = 16;
+        static constexpr std::uint32_t kSize = 32;
         void Push(const LooseTry& line);
         bool Pop(LooseTry& line);
         std::uint32_t Lost() const { return m_lost.load(std::memory_order_relaxed); }
@@ -288,7 +332,7 @@ namespace LootRuntime
     };
     extern LooseRing g_looseRing;
 
-    // Worker: at most kMax item lines per game session, and each item only once per world and outcome.
+    // Worker: at most kMax item lines per game session, and each item only once per world and outcome or reason.
     struct LooseLimit
     {
         static constexpr std::uint32_t kMax = 200;
@@ -296,6 +340,8 @@ namespace LootRuntime
         {
             std::uint32_t world, id;
             LooseOutcome outcome;
+            LooseReason reason;
+            bool laterTaken;
         };
         std::uint32_t count = 0;
         std::uint32_t skipped = 0;  // over the limit
@@ -349,6 +395,17 @@ namespace LootRuntime
     constexpr float kBandM[2] = { 3.5f, 2.0f };
     constexpr float kBandResetM = 4.0f;
     constexpr std::uint32_t kSightRecentMs = 1500;
+    // Options::shelfRays: heights of the sight ray over the player and the item. The game's own come
+    // first. After a confirmed sight block the others follow in turn; one that worked is kept.
+    constexpr float kRayPairs[3][2] = { { LootPatch::kRayVanilla, LootPatch::kRayVanilla }, { 0.05f, 0.05f }, { 0.6f, 0.1f } };
+    constexpr std::uint8_t kRayTries = 6;  // with other heights, per approach (until farther than kBandResetM)
+    constexpr float kRayMaxM = 3.0f;
+    // Options::protectPartialStacks. canTake sees the inventory as it is before the call, so two
+    // stacks that fit one by one could pass together, and the second would lose its rest. So one
+    // item per player and call, and the next one when the last is gone, at the latest after this time.
+    constexpr std::uint32_t kTakeWaitMs = 250;
+    constexpr std::uint32_t kHeldExtTicks = 3;  // game ticks to the next extended call while items wait
+    constexpr float kNearTakeM = 0.5f;          // closer than this the magnet takes an item, else it pulls it
 
     // 1024-entry open-addressing cache: one entry per item, until it is unseen for 60 s.
     class LooseCache
@@ -373,8 +430,13 @@ namespace LootRuntime
             std::uint8_t quick;        // quick retries left
             std::uint8_t sightBlocked; // the last result was a ConfirmedSightBlock
             std::uint8_t outcome;      // the last LooseOutcome
-            std::uint8_t outcomes;     // bits: had this outcome
-            std::uint8_t logged;       // bits: a line for this outcome went to the log
+            std::uint16_t outcomes;    // bits: had this outcome
+            std::uint16_t logged;      // bits: a line for this outcome went to the log
+            std::uint16_t reasons;     // bits: a line for this reason went to the log
+            std::uint8_t reason;       // the last one of them
+            std::uint8_t noted;        // reported to g_seen
+            std::uint8_t rays;         // tries with other ray heights in this approach
+            std::uint8_t rayPair;      // heights of the last try (kRayPairs)
         };
 
         void Clear();
@@ -400,6 +462,8 @@ namespace LootRuntime
             bool newItem, log;
         };
         static Noted NoteOutcome(Entry& entry, const LooseTry& t);
+        // Which of kRayPairs the next try gets. Counts it.
+        static int NextRay(Entry& entry, float distance, std::uint32_t now);
         std::uint32_t LiveCount(std::uint32_t now) const;
         std::uint32_t evictions = 0;
 
@@ -415,6 +479,7 @@ namespace LootRuntime
     // (IsOtherPlayer, host drop attribution): freshEvictTick latches that moment and
     // IdentifyLocalPlayer pauses every row for kMultiWindowMs afterwards (fail closed, R2-4).
     constexpr std::uint32_t kRingFreshEvictMs = 10000;
+    constexpr std::uint32_t kMultiWindowMs = 600000; // host rule for 10 min after a second player was seen
     struct PlayerRing
     {
         static constexpr int kSlots = 16;
@@ -466,101 +531,31 @@ namespace LootRuntime
         return conflictTick != 0 && TickAge(now, conflictTick) < kWorldConflictMs;
     }
 
-    enum LocalMode : int { kLocalUnknown = 0, kLocalSolo = 1, kLocalHost = 2 };
-    enum LocalProof : int
-    {
-        kProofNone = 0,
-        kProofId = 1,       // the game's own local player id (minimap) equals the server player's id
-        kProofHeld = 2,     // proven earlier in this world
-    };
-
-    // What the minimap knows about our own player. The sample comes from the client's camera
-    // system, only when its record is the entity LocalPlayerData names, so it is never another
-    // player's position. tick is when the game produced it, not when it was published.
-    struct LocalEvidence
-    {
-        std::uint32_t id = 0;               // entity id from LocalPlayerData, 0 = no verified sample
-        const std::int64_t* pos = nullptr;  // position of the same sample
-        bool fresh = false;                 // the sample is less than kEvidenceFreshMs old
-        std::uint32_t world = 0;            // g_worldGeneration
-        bool worldTracked = false;          // world changes are detected (FrameLayout::worldTracking)
-        bool worldConflict = false;         // WorldConflict(): nobody may be local
-    };
-
-    struct LocalResult
-    {
-        std::uint32_t localId = 0;
-        LocalMode mode = kLocalUnknown;
-        int playersSeen = 0;
-        bool notIdentified = false; // no unique match (reason 6)
-        bool grace = false;         // localId kept from the last identification (< kLocalGraceMs)
-        bool refusedSwitch = false; // a player other than the identified one, without proof
-        bool ringOverflow = false;  // the ring evicted a fresh player: nobody is identified
-        bool worldConflict = false; // the server worlds keep changing: nobody is identified
-        LocalProof proof = kProofNone;
-        double matchDistance = -1.0; // local (or only) player to the minimap position, -1 = unknown
-    };
-
-    // State the rule keeps between calls (worker only). Zero = nothing known yet.
-    struct LocalHistory
-    {
-        std::uint32_t world = 0;          // the generation everything below except the proofs belongs to
-        std::uint32_t localId = 0;        // player proven to be ours in this world
-        std::uint32_t identifiedTick = 0; // last positive proof of localId
-        std::uint32_t multiTick = 0;      // last time two or more distinct players were seen
-        bool posProven = false;           // a server position matched our sample within 3 m once (O5)
-        bool idProven = false;            // the player with our id was within 3 m of our sample once
-
-        void ClearIdentity()
-        {
-            localId = 0;
-            identifiedTick = 0;
-            multiTick = 0;
-        }
-    };
-
-    constexpr double kLocalMatchM = 3.0;          // positions agree: scale and id numbering confirmed
-    constexpr double kLocalFarM = 20.0;           // the player with our id this far from our sample is not us
-    constexpr std::uint32_t kLocalGraceMs = 1000; // keep a lost identification this long
-    constexpr std::uint32_t kMultiWindowMs = 600000; // host rule for 10 min after a second player was seen
-    constexpr std::uint32_t kEvidenceFreshMs = 1000; // a minimap sample this old proves nothing
-    constexpr std::uint32_t kUntrackedHoldMs = 10000; // solo, world changes not detected: keep an identity this long
-
-    // docs/loot-menu.md 2.5 and 9.9. Nobody is local without a positive proof in this server
-    // world, the first player of a world included (R2-1). Nothing is inferred from "only one
-    // player is there", from a player standing close, or from gaps in the calls.
-    // - Proof: the player whose server entity id equals the fresh sample's id. The game derives a
-    //   player's entity id from the session handle, (handle & 3Fh) + 1, with the same function
-    //   (0x3BB1A0) for LocalPlayerData and for the server's own player lookups. A position can
-    //   only veto it: never when our sample is more than 20 m away (once positions have matched),
-    //   and while hosting not before the player with our id was within 3 m once (idProven).
-    // - Without a fresh sample (feed gaps), solo keeps the player proven in this world (10 s at
-    //   most when world changes are not detected). While hosting, or within 10 min of a second
-    //   player, only for 1 s.
-    // - A fresh sample always beats a kept identity.
-    // - After a fresh ring eviction (PlayerRing::Overflowed) or during a world conflict: nobody.
-    LocalResult IdentifyLocalPlayer(const PlayerRing& ring, std::uint32_t now, const LocalEvidence& evidence, LocalHistory& history);
-
-    // Host-mode drop attribution (docs/loot-menu.md 2.1): a DROP item is extended only when it is
-    // nearer to the local player than to every other player seen in the last 2 s.
-    bool DropNearestToLocal(const std::int64_t* item, const std::int64_t* local, const std::int64_t (*others)[3], int otherCount);
+    // Nobody can tell who mined a DROP item, and distance proves nothing. With another player (seen in
+    // the last 2 s) this near to the item, it is left to the game.
+    constexpr double kOtherPlayerM = 15.0;
+    bool OtherPlayerNear(const std::int64_t* item, const std::int64_t (*others)[3], int otherCount);
 
     // Distance in metres between two int64 32.32 fixed-point positions.
     double FixedDistance(const std::int64_t* a, const std::int64_t* b);
 
     extern PlayerRing g_ring;
-    extern LooseCache g_looseCache; // touched only by the g_passOwner thread
 
     // Row (0..3) a loose class counts for: ground items always 0; drops 1 when row 2 is effective,
     // else 0 (row 1 covers drops too).
     int LooseRow(LooseClass cls, std::uint32_t effective);
 
-    // Resets per-session hook state (cache, ring, counters). Worker only, while not armed.
+    // Forgets every player and world. Worker only, while not armed.
     void ResetHookState();
 }
 
 // Hook entry points (the stubs call these through absolute pointers).
-extern "C" void LootMagnetWrapper(void* record, std::uintptr_t holdE);
+// gate = the magnet's second argument, handed on as it is.
+extern "C" void LootMagnetWrapper(void* record, std::uintptr_t gate);
 // distance = the magnet's own distance to the item (xmm7). Returns 0 when it is not extended.
 extern "C" float LootExtRangeA(void* record, void* entity, std::uint32_t id, float distance);
+// The extended item in the scratch slot: 1 take, 0 skip. Any other item: 2, the game's own rules.
 extern "C" int LootNearDecision(std::uint32_t id);
+// Hook N, for every item while a player with rules is in a call. For the game's own pickup too: 0 if
+// the player's list has the item, or if it has to wait (kTakeWaitMs).
+extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float distance);

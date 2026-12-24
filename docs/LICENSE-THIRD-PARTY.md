@@ -1,7 +1,8 @@
 # Third-party notices
 
-Enshrouded Loot Magnet (`loot_mod.dll`) is MIT licensed, Copyright (c) 2026 yourShika
-(see `LICENSE`). It contains or is based on the following third-party work.
+Enshrouded Loot Magnet (`loot_mod.dll`, `loot_layer.dll`, `loot_server.dll`) is MIT licensed,
+Copyright (c) 2026 yourShika (see `LICENSE`). It contains or is based on the following
+third-party work.
 
 ## AutolootCoop 1.6.0 and Auto Loot Plus
 
@@ -19,14 +20,14 @@ reuse, under that licence:
   "pick" flags). They are in `tools/lootdata/alc_tables.tsv` and are generated
   into `src/loot/loot_tables.h` by `tools/gen_loot_tables.py`.
 
-The world-chest allow-list (`tools/lootdata/chest_allowlist.tsv`, 108 templates)
-and the seven added enemies (`tools/lootdata/extra_creatures.tsv`) are our own
-research from the game data. They are not taken from AutolootCoop.
+The world-chest allow-list (`tools/lootdata/chest_allowlist.tsv`, 108 templates),
+the seven added enemies (`tools/lootdata/extra_creatures.tsv`) and the items of the
+wild plants (`tools/lootdata/plant_items.tsv`) are our own research from the game
+data. They are not taken from AutolootCoop.
 
 Both notices below are copied verbatim from `AutolootCoop-LICENSE.txt` as
-distributed with AutolootCoop 1.6.0. Because the tables are compiled into
-`loot_mod.dll`, this file is installed next to it
-(`mods\loot_mod\LICENSE-THIRD-PARTY.md`, it is part of the release zip).
+distributed with AutolootCoop 1.6.0. Because the tables are compiled into the
+DLLs, this file is part of every release zip.
 
 ```
 Autoloot & Coop Loot Sharing
@@ -110,9 +111,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Enshrouded Minimap Plus and Enshrouded Minimap (menu, drawing, Vulkan layer)
+
+Parts of `src/menu`, `src/overlay` and `src/layer` come from Enshrouded Minimap Plus
+(https://github.com/yourShika/Enshrouded-Minimap-Plus, commit `0c9796b`, MIT, by the same
+author). It is based on Enshrouded Minimap by elxokker
+(https://github.com/elxokker/Enshrouded-minimap), MIT licensed, Copyright (c) 2024 Miguel
+Oppermann. That is the same copyright line and the same text as in the notice above, which
+applies to these parts as well.
+
 ## Enshrouded game data
 
-The template GUIDs and internal template names in `tools/lootdata/` and
+The template GUIDs, item numbers and internal template names in `tools/lootdata/` and
 `src/loot/loot_tables.h`, and the code addresses and byte patterns in the sources,
 tests and `docs/loot-menu.md`, identify data and code of Enshrouded. Enshrouded and
 its game data are the property of Keen Games GmbH. They are used here only so that

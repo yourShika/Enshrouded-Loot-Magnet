@@ -61,22 +61,22 @@ namespace LootRuntime
         {
             // No server world: no identity. A later world needs its own proof.
             m_history.ClearIdentity();
-            m_soloHost = EmbervaleLoot::kModeUnknown;
-            out.mode = out.authority == kAuthorityClient ? EmbervaleLoot::kModeClient : EmbervaleLoot::kModeUnknown;
+            m_soloHost = kPlayUnknown;
+            out.mode = out.authority == kAuthorityClient ? kPlayClient : kPlayUnknown;
             out.waiting = out.authority == kAuthorityUnknown;
             return out;
         }
         if (in.local.world != m_world)
         {
             m_world = in.local.world;
-            m_soloHost = EmbervaleLoot::kModeUnknown;
+            m_soloHost = kPlayUnknown;
         }
         out.waiting = in.now - m_lastServer >= kWaitingMs;
         out.who = IdentifyLocalPlayer(ring, in.now, in.local, m_history);
         if (out.who.mode == kLocalSolo)
-            m_soloHost = EmbervaleLoot::kModeSolo;
+            m_soloHost = kPlaySolo;
         else if (out.who.mode == kLocalHost)
-            m_soloHost = EmbervaleLoot::kModeHost;
+            m_soloHost = kPlayHost;
         out.mode = m_soloHost; // kept while no player is fresh (pause, loading)
         out.localId = out.who.localId;
         out.unidentified = out.who.notIdentified;

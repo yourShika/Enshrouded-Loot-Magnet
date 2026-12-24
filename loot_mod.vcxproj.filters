@@ -14,29 +14,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="src\loot\loot_mod.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_mode.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_plan.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_patch.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_magnet.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_interact.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="src\loot\loot_settings.cpp"><Filter>Source Files</Filter></ClCompile>
-  </ItemGroup>
-  <ItemGroup>
-    <ClInclude Include="include\shroudtopia.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="include\embervale_loot_shared.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\rework\exe_image.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_mode.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_plan.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_patch.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_magnet.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_interact.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_settings.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="src\loot\loot_tables.h"><Filter>Header Files</Filter></ClInclude>
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="assets\loot_mod\mod.json"><Filter>Other</Filter></None>
-    <None Include="tools\gen_loot_tables.py"><Filter>Other</Filter></None>
-    <None Include="tools\plan_check.cpp"><Filter>Other</Filter></None>
+    <ClCompile Include="src\loot\*.cpp;src\menu\*.cpp;src\overlay\*.cpp;src\config\*.cpp;src\catalog\*.cpp;tests\stubs\ui_stub.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="include\shroudtopia.h;sdk\*.h;src\rework\*.h;src\loot\*.h;src\menu\*.h;src\overlay\*.h;src\config\*.h;src\catalog\*.h"><Filter>Header Files</Filter></ClInclude>
+    <ResourceCompile Include="src\loot\loot_mod.rc"><Filter>Other</Filter></ResourceCompile>
+    <None Include="assets\loot_mod\mod.json;tools\gen_loot_tables.py;tools\plan_check.cpp"><Filter>Other</Filter></None>
   </ItemGroup>
 </Project>

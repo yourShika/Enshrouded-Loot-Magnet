@@ -1,0 +1,52 @@
+Enshrouded Loot Magnet @VERSION@ - Paket für den Enshrouded Modloader
+================================================================
+
+Was ist das?
+Der Mod sammelt für dich ein: loses Zeug vom Boden, selbst Abgebautes, die Beute
+besiegter Gegner und den Inhalt von Truhen. Jede der vier Arten hat einen eigenen
+Schalter. Was du nicht haben willst, setzt du auf die Ausschlussliste.
+Er wirkt in deiner eigenen Welt, allein oder als Gastgeber, und nur für dich.
+Mitspieler brauchen nichts zu installieren. Andere Mods sind nicht nötig.
+
+Installieren
+1. Enshrouded beenden.
+2. AutolootCoop entfernen, falls du es benutzt. Beide ändern dieselben Stellen im
+   Spiel, zusammen laufen sie nicht.
+3. Den Enshrouded Launcher öffnen, "Paket installieren" wählen und diese Zip-Datei
+   auswählen. Nicht entpacken.
+4. Das Spiel im Launcher mit einem Profil starten, in dem der Mod an ist.
+
+Hattest du Loot Magnet schon mit Shroudtopia? Der Launcher übernimmt deine
+Einstellungen. Die alten Dateien bleiben liegen. Es darf immer nur eine Version laufen.
+
+Benutzen
+F9 öffnet und schließt das Menü. Pfeiltasten wählen, Leertaste schaltet um, Tab
+wechselt zur Seite "Ausschlüsse". Alles wirkt sofort und wird gespeichert.
+Zu Beginn sind an: "Nur selbst Abgebautes" und "Gegner automatisch plündern".
+Reichweiten und mehr stehen im Launcher unter "Einstellungen".
+
+Gut zu wissen
+- Der Test im Spiel ist für diese Version noch offen. Sichere vorher Welt und
+  Charakter.
+- Liegt in einer Leiche, Truhe oder Pflanze etwas Ausgeschlossenes, bleibt sie ganz
+  liegen. Mit E kannst du sie immer leeren.
+- Was beim Ausschließen schon zu dir fliegt, kommt noch an.
+- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie
+  gewohnt, auch Ausgeschlossenes.
+- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, solange der Mod
+  sammelt. Ist ein Menü oder die Karte offen, sind alle Schalter aus oder hältst du E,
+  nimmt das Spiel, was passt, und der Rest kann verloren gehen. Dasselbe gilt immer für
+  Dinge, die das Spiel selbst zu dir fliegen lässt.
+- Hältst du E gedrückt, gelten für lose Gegenstände nur die Regeln des Spiels.
+- Auf fremden Servern wirkt der Mod nicht.
+
+Entfernen
+Im Launcher beim Loot Magnet auf "Entfernen". Spieldateien werden nie verändert.
+
+Probleme
+Der Launcher zeigt bei jedem Mod, ob er läuft und was sonst los ist.
+Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
+
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: MIT (siehe
+LICENSE.txt), Teile von anderen: siehe THIRD-PARTY-NOTICES.md. Nutzung auf eigene
+Gefahr.

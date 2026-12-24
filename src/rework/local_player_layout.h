@@ -32,6 +32,12 @@ namespace LocalPlayerLayout
     // slot (+18h), both checked below.
     constexpr std::uint32_t kLocalIdOffset = 4;
 
+    // Bodies of the two helpers of such a filter, in every system that has one.
+    // Entity id: index = [ctx+8]; 0 -> id 0; else [[*ctx + list] + (index - 1) * 16]
+    constexpr const char* kEntityIdBody = "8B 41 08 4C 8B C2 85 C0 75 06 89 02 48 8B C2 C3 8D 50 FF 48 8B 01 48 03 D2 48 8B 88 "
+        "?? ?? ?? ?? 8B 04 D1 41 89 00 49 8B C0 C3";
+    constexpr const char* kCompareBody = "39 4A 04 0F 94 C0 C3"; // cmp [rdx+4],ecx; sete al; ret
+
     // Call it before anything hooks the camera system.
     inline bool Decode(const MinimapImage::ImageView& image, std::uint64_t cameraRva, Layout& out)
     {
@@ -57,10 +63,8 @@ namespace LocalPlayerLayout
             !MinimapImage::DecodeRel32Call(image, filter[0] + 0x19, sameHelper))
             return false;
         MinimapImage::BytePattern idBody, sameBody;
-        // index = [ctx+8]; 0 -> id 0; else [[*ctx + list] + (index - 1) * 16]
-        MinimapImage::ParsePattern("8B 41 08 4C 8B C2 85 C0 75 06 89 02 48 8B C2 C3 8D 50 FF 48 8B 01 48 03 D2 48 8B 88 "
-            "?? ?? ?? ?? 8B 04 D1 41 89 00 49 8B C0 C3", idBody);
-        MinimapImage::ParsePattern("39 4A 04 0F 94 C0 C3", sameBody); // cmp [rdx+4],ecx; sete al; ret
+        MinimapImage::ParsePattern(kEntityIdBody, idBody);
+        MinimapImage::ParsePattern(kCompareBody, sameBody);
         std::uint32_t list = 0;
         if (!MinimapImage::MatchPatternAt(image, idHelper, idBody) || !MinimapImage::MatchPatternAt(image, sameHelper, sameBody) ||
             !image.ReadRva(idHelper + 28, list) || list == 0 || list > 0x4000 || (list & 7) != 0)

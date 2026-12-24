@@ -3,11 +3,14 @@
 // Build (x64 Native Tools prompt, repository root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include tests\loot_core_test.cpp src\loot\loot_plan.cpp
 //      src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp
-//      src\loot\loot_mode.cpp /Fe:build\tests\loot_core_test.exe
+//      src\loot\loot_mode.cpp src\loot\loot_identity.cpp src\loot\loot_engine.cpp tests\stubs\settings_v1.cpp
+//      tests\stubs\corpse_rules_v1.cpp
+//      /Fe:build\tests\loot_core_test.exe
 // Run:
 //   build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636>
-//      --old <exe of 26430625> [--alc <folder>]
-// All four copies are needed (checked by SHA256): if one is missing or wrong, the run fails. The
+//      --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447>
+//      --server <enshrouded_server.exe of 27410447> [--alc <folder>]
+// All seven copies are needed (checked by SHA256): if one is missing or wrong, the run fails. The
 // two --prev are taken in this order. Every supported build gets the same tests (kBuilds); the old
 // one must resolve nothing. Only with
 // --no-exe (and no path) are the parts that need them skipped, and the run says that this is not
@@ -17,6 +20,8 @@
 // are loaded as file images (sections mapped), never with LoadLibrary. Nothing here touches the game
 // process.
 
+#include "loot/loot_engine.h"
+#include "loot/loot_identity.h"
 #include "loot/loot_interact.h"
 #include "loot/loot_magnet.h"
 #include "loot/loot_mode.h"
@@ -25,8 +30,10 @@
 #include "loot/loot_settings.h"
 #include "loot/loot_tables.h"
 
-#include "embervale_loot_shared.h"
+#include "menu/menu_state.h"
 #include "rework/local_player_layout.h"
+#include "stubs/corpse_rules_v1.h"
+#include "stubs/settings_v1.h"
 
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
@@ -80,6 +87,15 @@ namespace
 
     // The exe copies: the supported builds (kBuilds), and 26430625, where nothing may resolve.
     const char* kOldExe = "5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77";
+    // Only for the site of our own player: two later clients, and the server of build 27410447.
+    const struct FocusBuild
+    {
+        const char* name;
+        const char* sha256;
+        std::uint64_t function; // client_player_focus
+    } kFocusBuilds[] = { { "27234833", "598f0973a2bc5752f0e9ce1f70a5fccbe1387f9b9a0a19100b8aa80dabdf21d6", 0x2B8100 },
+        { "27410447", "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478", 0x2B8100 } };
+    const char* kServerExe = "8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427";
 
     // What differs between the supported builds. The hotfix 27063612 left the code below 0x816700
     // where it was (the magnet, the HUD, E, the roll, the pickup resolver, the rights function).
@@ -132,6 +148,74 @@ namespace
             0x85AD96, 0x9C6560, 0x9D915C, 0x9D9230, 0x13FE000, 0x20139BE, 0x1AB7780, 0x1AB3D10, 0x1A92E10, 0x1AB7B40, 0x17143C0,
             0x17137D0, 0x1AB8CF0, 0x19B9CB0, 0x19B7B60, 0x1AB3F90, 0x1971480, 0x1AB92D0 },
     };
+
+    // ---- the player of the tests ----
+
+    // The policy is the client's own (LootIdentity::ClientPolicy) with the values the worker
+    // publishes, so the tests set these. World 1 and player 5 unless a test says otherwise.
+    using LootIdentity::g_chestRadius;
+    using LootIdentity::g_corpseDelayMs;
+    using LootIdentity::g_corpseRadius;
+    using LootIdentity::g_dropsRadius;
+    using LootIdentity::g_effective;
+    using LootIdentity::g_groundRadius;
+    using LootIdentity::g_localIdentity;
+    using LootIdentity::g_uiOpen;
+    using LootIdentity::PackIdentity;
+    constexpr std::uint64_t kMe = PackIdentity(1, 5);
+    const LootFilter::ItemFilter g_emptyList;
+    const LootFilter::ItemFilter* g_itemList = &g_emptyList;
+
+    LootFilter::ItemFilter ListOf(std::uint32_t id)
+    {
+        LootFilter::ItemFilter list;
+        CHECK(LootFilter::Build(list, &id, 1, 1), "list");
+        return list;
+    }
+
+    struct SeenBy
+    {
+        std::uint32_t player, item;
+        std::uint8_t verdict;
+    };
+    std::vector<SeenBy> g_seenBy;
+
+    void NoteSeenBy(std::uint32_t player, const LootEngine::SeenItem& item) { g_seenBy.push_back({ player, item.itemId, item.verdict }); }
+
+    LootInteract::PlayerState& Me() { return LootInteract::g_players[0]; } // the only one on a client
+    void ResetPassState() { LootInteract::ResetPlayers(); }
+
+    // The interact key and the option "auto-collect", as the magnet finds them (CONTRACTS.md 8.4).
+    struct FakeInput
+    {
+        std::uint8_t options[0x600] = {};
+        bool held = false;
+        bool fault = false;
+        int asked = 0;
+    };
+    FakeInput g_input;
+    bool FakeKeyHeld(const void* input, std::uint8_t key)
+    {
+        ++g_input.asked;
+        if (input != &g_input || key != LootPlan::kInteractKey || g_input.fault)
+            *static_cast<volatile int*>(nullptr) = 1;
+        return g_input.held;
+    }
+    void SetGameFns(LootRuntime::GameFns fns)
+    {
+        fns.keyHeld = &FakeKeyHeld;
+        LootRuntime::g_fns = fns;
+    }
+    void SetInput(std::uint8_t* record)
+    {
+        LootRuntime::g_offsets.playerOptions = 0x80;
+        LootRuntime::g_offsets.autoCollect = 0x5B8;
+        LootRuntime::g_offsets.keyInput = 0x2F8;
+        const void* options = g_input.options;
+        const void* input = &g_input;
+        std::memcpy(record + 0x80, &options, 8);
+        std::memcpy(record + 0x2F8, &input, 8);
+    }
 
     // ---- file image ----
 
@@ -368,7 +452,7 @@ namespace
         a.dataPage = kGoldenData;
         a.magnetWrapper = kGoldenWrapper;
         a.extRangeA = kGoldenExt;
-        a.nearDecision = kGoldenNear;
+        a.hookN = kGoldenNear;
         return a;
     }
 
@@ -1059,6 +1143,16 @@ namespace
         plan.hookBAfterGate = 0x2F52CE;
         plan.nearTake = 0x2F52EC;
         plan.nearPull = 0x2F5393;
+        const struct { std::uint64_t rva; std::uint8_t length, bytes[7]; } extras[LootPlan::kExtraCount] = {
+            { 0x2F4F98, 4, { 0x80, 0xD9, 0x10, 0x01 } }, { 0x2F4FC8, 4, { 0x50, 0xD9, 0x10, 0x01 } },
+            { 0x2C5121, 7, { 0x0F, 0xB7, 0x83, 0x0E, 0x01, 0x00, 0x00 } } };
+        for (int i = 0; i < LootPlan::kExtraCount; ++i)
+        {
+            plan.extras[i].rva = extras[i].rva;
+            plan.extras[i].length = plan.extras[i].writeLength = extras[i].length;
+            std::memcpy(plan.extras[i].vanilla, extras[i].bytes, extras[i].length);
+        }
+        plan.raySites = plan.partialSite = true;
         return plan;
     }
 
@@ -1079,14 +1173,21 @@ namespace
         "FE FE FF 01 00 00 00 48 83 EC 10 0F 11 0C 24 F3 0F 10 0D 79 FE FE FF F3 0F 5F C8 0F 2F F9 0F 10 "
         "0C 24 48 8D 64 24 10 0F 87 0D 55 30 00 E9 1C 51 30 00";
     const char* kGoldenStubN =
-        "80 3D 3D FE FE FF 00 0F 85 0F 00 00 00 44 0F 2F E7 0F 86 BC 51 30 00 E9 10 51 30 00 3B 3D 2A FE "
-        "FE FF 0F 85 E5 FF FF FF 48 83 EC 08 50 51 52 41 50 41 51 41 52 41 53 53 48 8B DC 48 83 E4 F0 48 "
-        "81 EC 80 00 00 00 0F 29 44 24 20 0F 29 4C 24 30 0F 29 54 24 40 0F 29 5C 24 50 0F 29 64 24 60 0F "
-        "29 6C 24 70 8B CF FF 15 0C FE FF FF 89 43 40 0F 28 44 24 20 0F 28 4C 24 30 0F 28 54 24 40 0F 28 "
-        "5C 24 50 0F 28 64 24 60 0F 28 6C 24 70 48 8B E3 5B 41 5B 41 5A 41 59 41 58 5A 59 58 83 3C 24 01 "
-        "48 8D 64 24 08 0F 84 81 50 30 00 0F 82 49 54 30 00 E9 57 FF FF FF";
+        "83 3D 59 FE FE FF 00 0F 85 0F 00 00 00 44 0F 2F E7 0F 86 BC 51 30 00 E9 10 51 30 00 48 83 EC 08 "
+        "50 51 52 41 50 41 51 41 52 41 53 53 48 8B DC 48 83 E4 F0 48 81 EC 80 00 00 00 0F 29 44 24 20 0F "
+        "29 4C 24 30 0F 29 54 24 40 0F 29 5C 24 50 0F 29 64 24 60 0F 29 6C 24 70 48 8B 0B 48 8B 93 98 00 "
+        "00 00 44 8B C7 0F 28 DF FF 15 0A FE FF FF 89 43 40 0F 28 44 24 20 0F 28 4C 24 30 0F 28 54 24 40 "
+        "0F 28 5C 24 50 0F 28 64 24 60 0F 28 6C 24 70 48 8B E3 5B 41 5B 41 5A 41 59 41 58 5A 59 58 83 3C "
+        "24 01 48 8D 64 24 08 0F 84 7F 50 30 00 0F 82 47 54 30 00 E9 55 FF FF FF";
+    const char* kGoldenStubPartial =
+        "0F B7 83 0E 01 00 00 51 39 44 24 60 0F 83 73 00 00 00 83 7C 24 60 01 0F 82 68 00 00 00 65 8B 0C "
+        "25 48 00 00 00 3B 0D 3D FD FE FF 0F 84 5A 00 00 00 3B 0D 35 FD FE FF 0F 84 4E 00 00 00 3B 0D 2D "
+        "FD FE FF 0F 84 42 00 00 00 3B 0D 25 FD FE FF 0F 84 36 00 00 00 3B 0D 1D FD FE FF 0F 84 2A 00 00 "
+        "00 3B 0D 15 FD FE FF 0F 84 1E 00 00 00 3B 0D 0D FD FE FF 0F 84 12 00 00 00 3B 0D 05 FD FE FF 0F "
+        "84 06 00 00 00 59 E9 00 00 00 00 89 0D D3 FC FE FF B8 01 00 00 00 E9 EA FF FF FF";
     // GOLDEN_BYTES_END
 
+    constexpr std::uint32_t kPartialBack = 0x87; // disp32 of its jump back, 0 in the text above
     std::string Hex(const std::uint8_t* bytes, std::size_t n)
     {
         std::string out;
@@ -1109,8 +1210,11 @@ namespace
         static LootPatch::Assembled out;
         char message[200] = {};
         CHECK(LootPatch::AssembleStubs(plan, a, true, out, message, sizeof(message)), "assemble: %s", message);
-        CHECK(out.stubASize == 0xC5 && out.stubBSize == 0x72 && out.stubNSize == 0xB6, "stub sizes 0x%X 0x%X 0x%X", out.stubASize,
-            out.stubBSize, out.stubNSize);
+        CHECK(out.stubASize == 0xC5 && out.stubBSize == 0x72 && out.stubNSize == 0xB8 && out.stubPartialSize == 0x9B,
+            "stub sizes 0x%X 0x%X 0x%X 0x%X", out.stubASize, out.stubBSize, out.stubNSize, out.stubPartialSize);
+        // The jump back to canTake is the only part that depends on where that function is.
+        std::int32_t back4 = 0;
+        const std::string partialBytes = Hex(out.code + LootPatch::kCodeStubPartial, out.stubPartialSize);
         if (dumpPath != nullptr)
         {
             FILE* f = nullptr;
@@ -1119,13 +1223,18 @@ namespace
                 std::fwrite(out.code, 1, LootPatch::kPageSize, f);
                 std::fclose(f);
             }
-            std::printf("A %u: %s\nB %u: %s\nN %u: %s\n", out.stubASize, Hex(out.code + LootPatch::kCodeStubA, out.stubASize).c_str(),
+            std::printf("A %u: %s\nB %u: %s\nN %u: %s\nP %u: %s\n", out.stubASize, Hex(out.code + LootPatch::kCodeStubA, out.stubASize).c_str(),
                 out.stubBSize, Hex(out.code + LootPatch::kCodeStubB, out.stubBSize).c_str(), out.stubNSize,
-                Hex(out.code + LootPatch::kCodeStubN, out.stubNSize).c_str());
+                Hex(out.code + LootPatch::kCodeStubN, out.stubNSize).c_str(), out.stubPartialSize, partialBytes.c_str());
         }
         CHECK(Hex(out.code + LootPatch::kCodeStubA, out.stubASize) == kGoldenStubA, "stub A bytes differ from the golden assembly");
         CHECK(Hex(out.code + LootPatch::kCodeStubB, out.stubBSize) == kGoldenStubB, "stub B bytes differ from the golden assembly");
         CHECK(Hex(out.code + LootPatch::kCodeStubN, out.stubNSize) == kGoldenStubN, "stub N bytes differ from the golden assembly");
+        std::memcpy(&back4, out.code + LootPatch::kCodeStubPartial + kPartialBack, 4);
+        std::memset(out.code + LootPatch::kCodeStubPartial + kPartialBack, 0, 4);
+        CHECK(Hex(out.code + LootPatch::kCodeStubPartial, out.stubPartialSize) == kGoldenStubPartial, "canTake stub bytes differ from the golden assembly");
+        CHECK(kGoldenCode + LootPatch::kCodeStubPartial + kPartialBack + 4 + back4 == a.exeBase + plan.extras[LootPlan::kExtraPartial].rva + 7,
+            "canTake stub returns behind the replaced instruction");
 
         // Entry jump: jmp [rip+0]; dq wrapper. Trampoline: 12 stolen bytes; jmp entry+12.
         const std::uint8_t jump[6] = { 0xFF, 0x25, 0, 0, 0, 0 };
@@ -1160,6 +1269,23 @@ namespace
         std::int32_t disp = 0;
         std::memcpy(&disp, out.sites[LootPlan::kSiteBox].bytes, 4);
         CHECK(out.sites[LootPlan::kSiteBox].length == 4 && a.exeBase + plan.sites[LootPlan::kSiteBox].rva + 4 + disp == kGoldenData + LootPatch::kDataBox, "box disp32 -> F_box");
+
+        // The extra sites: two heights of the sight ray, and the jump out of canTake.
+        CHECK(plan.raySites && plan.partialSite, "extra sites");
+        const std::uint32_t heights[2] = { LootPatch::kDataRayPlayer, LootPatch::kDataRayItem };
+        for (int i = 0; i < 2; ++i)
+        {
+            const LootPatch::SitePatch& p = out.extras[LootPlan::kExtraRayPlayer + i];
+            std::memcpy(&disp, p.bytes, 4);
+            CHECK(p.length == 4 && a.exeBase + p.rva + 4 + disp == kGoldenData + heights[i] &&
+                    std::memcmp(p.expected, plan.extras[LootPlan::kExtraRayPlayer + i].vanilla, 4) == 0,
+                "ray height %d -> data page", i);
+        }
+        const LootPatch::SitePatch& partial = out.extras[LootPlan::kExtraPartial];
+        std::memcpy(&disp, partial.bytes + 1, 4);
+        CHECK(partial.length == 7 && partial.bytes[0] == 0xE9 && partial.bytes[5] == 0x90 && partial.bytes[6] == 0x90 &&
+                a.exeBase + partial.rva + 5 + disp == kGoldenCode + LootPatch::kCodeStubPartial,
+            "canTake jumps to its stub");
 
         // rel32 reach: a code page 3 GB away must be refused.
         LootPatch::Addresses farCode = a;
@@ -1264,7 +1390,7 @@ namespace
     };
 
     enum Exit : std::uint32_t { kExitNone = 0, kExitSkip = 1, kExitContA = 2, kExitContB = 3, kExitTake = 4, kExitPull = 5, kExitEntry12 = 6,
-        kExitWrapper = 7, kExitAfterGate = 8 };
+        kExitWrapper = 7, kExitAfterGate = 8, kExitCanTake = 9 };
     constexpr std::uint32_t kRigWrapperPad = 0x2F0000; // landing pad that stands in for LootMagnetWrapper
 
     struct StubRig
@@ -1316,6 +1442,7 @@ namespace
         WriteLanding(rig.block + plan.nearPull, kExitPull, common);
         WriteLanding(rig.block + plan.magnet + 12, kExitEntry12, common);
         WriteLanding(rig.block + kRigWrapperPad, kExitWrapper, common);
+        WriteLanding(rig.block + plan.extras[LootPlan::kExtraPartial].rva + 7, kExitCanTake, common);
 
         LootPatch::Addresses a;
         a.exeBase = reinterpret_cast<std::uint64_t>(rig.block);
@@ -1323,7 +1450,7 @@ namespace
         a.dataPage = reinterpret_cast<std::uint64_t>(rig.data);
         a.magnetWrapper = reinterpret_cast<std::uint64_t>(rig.block + kRigWrapperPad);
         a.extRangeA = reinterpret_cast<std::uint64_t>(rig.harness + kHarnessFakeC);
-        a.nearDecision = reinterpret_cast<std::uint64_t>(rig.harness + kHarnessFakeC);
+        a.hookN = reinterpret_cast<std::uint64_t>(rig.harness + kHarnessFakeC);
         char message[200] = {};
         if (!LootPatch::AssembleStubs(plan, a, true, rig.assembled, message, sizeof(message)))
         {
@@ -1333,6 +1460,7 @@ namespace
         std::memcpy(rig.code, rig.assembled.code, LootPatch::kPageSize);
         std::memset(rig.data, 0, sizeof(*rig.data));
         rig.data->boxSize = 7.0f;
+        rig.data->rayPlayer = rig.data->rayItem = LootPatch::kRayVanilla;
         rig.ok = true;
         return rig;
     }
@@ -1390,6 +1518,65 @@ namespace
     {
         g_extArgs = ExtArgs{ record, entity, id, distance, g_extArgs.calls + 1 };
         return 8.0f;
+    }
+
+    // canTake from the replaced instruction on: eax = the amount of the stack (item +0x10E), which the
+    // game then compares with what doesn't fit ([rsp+58h]). True = the game refuses the item.
+    bool RunCanTake(StubRig& rig, std::uint64_t target, std::uint32_t rest, std::uint16_t amount, HarnessCtx& c)
+    {
+        static std::uint8_t item[0x200];
+        std::memcpy(item + 0x10E, &amount, 2);
+        // mov dword [rsp+58h],rest ; jmp [rip+0] ; dq target
+        const std::uint8_t code[14] = { 0xC7, 0x44, 0x24, 0x58, 0, 0, 0, 0, 0xFF, 0x25, 0, 0, 0, 0 };
+        std::uint8_t* const shim = rig.block + 0x305000;
+        std::memcpy(shim, code, sizeof(code));
+        std::memcpy(shim + 4, &rest, 4);
+        std::memcpy(shim + sizeof(code), &target, 8);
+        FlushInstructionCache(GetCurrentProcess(), shim, 32);
+        PrepareCtx(c, reinterpret_cast<std::uint64_t>(shim));
+        c.inRbx = reinterpret_cast<std::uint64_t>(item);
+        reinterpret_cast<HarnessFn>(rig.harness)(&c);
+        CHECK(c.exitCode == kExitCanTake, "canTake stub returns (exit %u)", c.exitCode);
+        return rest >= static_cast<std::uint32_t>(c.outGpr[0]);
+    }
+
+    // installed: entered through the patched site.
+    void TestPartialStub(StubRig& rig, const LootPlan::Plan& plan, bool installed)
+    {
+        const DWORD self = GetCurrentThreadId();
+        static HarnessCtx c;
+        const std::uint64_t target = installed ? reinterpret_cast<std::uint64_t>(rig.block + plan.extras[LootPlan::kExtraPartial].rva)
+                                               : reinterpret_cast<std::uint64_t>(rig.code + LootPatch::kCodeStubPartial);
+        const auto take = [&](std::uint32_t rest, std::uint16_t amount, bool& partial) {
+            rig.data->partial = 0;
+            const bool refused = RunCanTake(rig, target, rest, amount, c);
+            partial = rig.data->partial == self;
+            CHECK(partial || rig.data->partial == 0, "nobody else's thread");
+            HarnessCtx expect = c;
+            expect.inGpr[0] = c.outGpr[0];
+            CheckPreserved(expect, "canTake stub", 0);
+            CHECK((c.outGpr[0] >> 32) == 0, "eax is written as a dword");
+            return refused;
+        };
+        const struct { std::uint32_t rest; std::uint16_t amount; bool vanilla, whole; } rows[] = {
+            { 0, 1, false, false }, { 1, 1, true, true }, { 0, 40, false, false }, { 1, 40, false, true }, { 39, 40, false, true },
+            { 40, 40, true, true }, { 41, 40, true, true }, { 0, 0, true, true }, { 5, 0, true, true }, { 1, 65535, false, true },
+            { 0, 65535, false, false }, { 65534, 65535, false, true } };
+        for (int slot = -1; slot <= LootPatch::kWatchSlots; ++slot)
+            for (const auto& row : rows)
+            {
+                // -1: nobody; kWatchSlots: every slot belongs to another thread.
+                for (int i = 0; i < LootPatch::kWatchSlots; ++i)
+                    rig.data->wholeOnly[i] = slot == i ? static_cast<LONG>(self) : slot == LootPatch::kWatchSlots ? static_cast<LONG>(self + 4 + i) : 0;
+                const bool guarded = slot >= 0 && slot < LootPatch::kWatchSlots;
+                bool partial = false;
+                const bool refused = take(row.rest, row.amount, partial);
+                CHECK(refused == (guarded ? row.whole : row.vanilla), "slot %d, rest %u of %u: refused %d", slot, row.rest, row.amount, refused);
+                CHECK(partial == (guarded && row.whole && !row.vanilla), "slot %d, rest %u of %u: partial %d", slot, row.rest, row.amount, partial);
+            }
+        for (int i = 0; i < LootPatch::kWatchSlots; ++i)
+            rig.data->wholeOnly[i] = 0;
+        rig.data->partial = 0;
     }
 
     void TestStubsExecute(const LootPlan::Plan& plan)
@@ -1567,12 +1754,14 @@ namespace
             CheckPreserved(c, "B slow, limit", 0);
         }
 
-        // Hook N: near test (xmm12 = 0.5) or NearDecision (1 take, 0 skip, 2 vanilla).
-        auto runN = [&](float x7, std::uint8_t ext, std::uint32_t id, std::int32_t decision, std::uint32_t& e) {
+        // Hook N: near test (xmm12 = 0.5), or HookN (1 take, 0 skip, 2 vanilla) while a call is watched.
+        // Which item it is doesn't matter to the stub: HookN gets the id.
+        auto runN = [&](float x7, long watched, std::uint32_t id, std::int32_t decision, std::uint32_t& e) {
             PrepareCtx(c, stubN);
+            rig.data->watched = watched;
             SetXmm(c, 7, x7);
             SetXmm(c, 12, 0.5f);
-            rig.data->extActive = ext;
+            rig.data->extActive = 0;
             rig.data->scratchId = id;
             rig.data->stage = 0xABCD1234u;
             rig.fake->calls = 0;
@@ -1587,7 +1776,9 @@ namespace
         runN(0.8f, 0, 0, 0, exit);
         CHECK(exit == kExitPull, "N fast: 0.8 pull");
         runN(6.0f, 1, 0xDEADBEEF, 1, exit);
-        CHECK(exit == kExitTake && rig.fake->calls == 1 && static_cast<std::uint32_t>(rig.fake->rcx) == 0xDEADBEEF, "N slow: take");
+        CHECK(exit == kExitTake && rig.fake->calls == 1 && rig.fake->rcx == c.inRbx && rig.fake->rdx == c.entity &&
+                rig.fake->r8 == 0xDEADBEEF,
+            "N slow: take, HookN(record, entity, id, distance)");
         CHECK(rig.fake->rspMod16 == 8, "N slow: aligned call");
         CheckPreserved(c, "N slow take", 0);
         runN(6.0f, 1, 0xDEADBEEF, 0, exit);
@@ -1595,8 +1786,23 @@ namespace
         CheckPreserved(c, "N slow skip", 0);
         runN(6.0f, 1, 0xDEADBEEF, 2, exit);
         CHECK(exit == kExitPull, "N slow: 2 -> vanilla (6 m pull)");
-        runN(6.0f, 1, 0x1234, 1, exit);
-        CHECK(exit == kExitPull && rig.fake->calls == 0, "N slow: other id -> vanilla, no call");
+        runN(0.3f, 2, 0xDEADBEEF, 2, exit);
+        CHECK(exit == kExitTake && rig.fake->calls == 1, "N slow: 2 -> vanilla (0.3 m take)");
+        runN(0.3f, 2, 0x1234, 0, exit);
+        CHECK(exit == kExitSkip && rig.fake->calls == 1, "N slow: asked for an item that isn't extended, too");
+        {
+            // The distance goes in as the fourth argument, a float.
+            static float seen;
+            int (*const capture)(void*, void*, std::uint32_t, float) = [](void*, void*, std::uint32_t, float distance) { seen = distance; return 0; };
+            const std::uint64_t to = reinterpret_cast<std::uint64_t>(capture), fake = reinterpret_cast<std::uint64_t>(rig.harness + kHarnessFakeC);
+            std::memcpy(rig.code + LootPatch::kCodePointers + 8, &to, 8);
+            runN(4.25f, 1, 0xDEADBEEF, 0, exit);
+            CHECK(exit == kExitSkip && seen == 4.25f, "N slow: distance %g", seen);
+            CheckPreserved(c, "N slow, C++ function", 0);
+            std::memcpy(rig.code + LootPatch::kCodePointers + 8, &fake, 8);
+        }
+        rig.data->watched = 0;
+        TestPartialStub(rig, plan, false);
 
         // Trampoline: the stolen prologue runs, then entry+12.
         PrepareCtx(c, tramp);
@@ -1650,12 +1856,17 @@ namespace
         // The frozen install path (9.8): ranges, Freeze, WriteSitesFrozen, Thaw on the same rig.
         {
             const std::uint64_t base = reinterpret_cast<std::uint64_t>(rig.block);
-            LootPatch::CodeRange ranges[LootPlan::kSitePatchedCount];
-            const int n = LootPatch::SiteRanges(rig.assembled, base, true, ranges, LootPlan::kSitePatchedCount);
-            CHECK(n == 5 && ranges[0].address == base + plan.sites[LootPlan::kSiteHookA].rva && ranges[0].length == 8 &&
+            for (const LootPlan::Site& extra : plan.extras)
+                std::memcpy(rig.block + extra.rva, extra.vanilla, extra.length);
+            LootPatch::CodeRange ranges[LootPatch::kMaxRanges];
+            const int n = LootPatch::SiteRanges(rig.assembled, base, true, ranges, LootPatch::kMaxRanges);
+            CHECK(n == 8 && ranges[0].address == base + plan.sites[LootPlan::kSiteHookA].rva && ranges[0].length == 8 &&
                     ranges[1].length == 9 && ranges[2].length == 10 && ranges[3].length == 4 &&
-                    ranges[4].address == base + plan.magnet && ranges[4].length == 9,
-                "SiteRanges: A 8, B 9, N 10, box 4, entry 9 (got %d)", n);
+                    ranges[7].address == base + plan.magnet && ranges[7].length == 9,
+                "SiteRanges: A 8, B 9, N 10, box 4, three extra sites, entry 9 (got %d)", n);
+            for (int i = 0; i < LootPlan::kExtraCount; ++i)
+                CHECK(ranges[4 + i].address == base + plan.extras[i].rva && ranges[4 + i].length == plan.extras[i].length, "extra range %d", i);
+            std::swap(ranges[4], ranges[7]);
             // The addresses inside each site (after its first byte) where no thread may be stopped:
             // on 27063612 0x2F4F1C-0x2F4F22, 0x2F52B9-0x2F52C0, 0x2F52E3-0x2F52EB, 0x2F49C4-0x2F49C6, 0x2F4961-0x2F4968.
             const struct { int site, length; } order[5] = { { LootPlan::kSiteHookA, 8 }, { LootPlan::kSiteHookB, 9 },
@@ -1669,12 +1880,12 @@ namespace
             for (int i = 0; i < 5; ++i)
                 CHECK(ranges[i].address + 1 == base + inside[i][0] && ranges[i].address + ranges[i].length - 1 == base + inside[i][1],
                     "range %d: 0x%llX, %u bytes", i, static_cast<unsigned long long>(ranges[i].address - base), ranges[i].length);
-            CHECK(LootPatch::SiteRanges(rig.assembled, base, false, ranges, LootPlan::kSitePatchedCount) == 1 && ranges[0].length == 9,
+            CHECK(LootPatch::SiteRanges(rig.assembled, base, false, ranges, LootPatch::kMaxRanges) == 1 && ranges[0].length == 9,
                 "SiteRanges without loose: the entry only");
             for (int site : patched)
                 std::memcpy(rig.block + plan.sites[site].rva, plan.sites[site].vanilla, plan.sites[site].length);
             static LootPatch::ThreadFreeze freeze;
-            const int all = LootPatch::SiteRanges(rig.assembled, base, true, ranges, LootPlan::kSitePatchedCount);
+            const int all = LootPatch::SiteRanges(rig.assembled, base, true, ranges, LootPatch::kMaxRanges);
             CHECK(freeze.Freeze(ranges, all) == LootPatch::kFreezeOk, "freeze for the rig write (%s)", freeze.failStep != nullptr ? freeze.failStep : "-");
             const LootPatch::SitesResult ok = LootPatch::WriteSitesFrozen(rig.assembled, base, true);
             freeze.Thaw();
@@ -1682,11 +1893,37 @@ namespace
             for (int site : patched)
                 same = same && std::memcmp(rig.block + rig.assembled.sites[site].rva, rig.assembled.sites[site].bytes, rig.assembled.sites[site].length) == 0;
             CHECK(ok.entryWritten && ok.looseWritten && ok.failedSite == -1 && same, "WriteSitesFrozen writes all five sites");
+            CHECK(ok.rayWritten && ok.partialWritten, "and the three extra ones");
+            for (int i = 0; i < 2; ++i)
+            {
+                const std::uint64_t site = plan.extras[LootPlan::kExtraRayPlayer + i].rva;
+                std::memcpy(&disp, rig.block + site, 4);
+                const volatile float* height = i == 0 ? &rig.data->rayPlayer : &rig.data->rayItem;
+                CHECK(rig.block + site + 4 + disp == reinterpret_cast<std::uint8_t*>(const_cast<float*>(height)) && *height == 0.25f,
+                    "sight ray: height %d comes from the data page, 0.25 as in the game", i);
+            }
+            TestPartialStub(rig, plan, true);
+            // An extra site that differs turns only its own function off.
+            for (int extra = 0; extra < LootPlan::kExtraCount; ++extra)
+            {
+                for (int site : patched)
+                    std::memcpy(rig.block + plan.sites[site].rva, plan.sites[site].vanilla, plan.sites[site].length);
+                for (const LootPlan::Site& site : plan.extras)
+                    std::memcpy(rig.block + site.rva, site.vanilla, site.length);
+                rig.block[plan.extras[extra].rva + 1] ^= 0xFF;
+                const LootPatch::SitesResult r = LootPatch::WriteSitesFrozen(rig.assembled, base, true);
+                CHECK(r.entryWritten && r.looseWritten && r.failedSite == -1 && r.rayWritten == (extra == LootPlan::kExtraPartial) &&
+                        r.partialWritten == (extra != LootPlan::kExtraPartial),
+                    "extra site %d differs", extra);
+            }
+            for (const LootPlan::Site& site : plan.extras)
+                std::memcpy(rig.block + site.rva, site.vanilla, site.length);
             // Hook B differs: loose off, the entry still goes in; the message names the site.
             for (int site : patched)
                 std::memcpy(rig.block + plan.sites[site].rva, plan.sites[site].vanilla, plan.sites[site].length);
             rig.block[plan.sites[LootPlan::kSiteHookB].rva + 1] ^= 0xFF;
             const LootPatch::SitesResult bad = LootPatch::WriteSitesFrozen(rig.assembled, base, true);
+            CHECK(!bad.rayWritten && !bad.partialWritten, "without the loose sites, no extra ones");
             CHECK(!bad.looseWritten && bad.entryWritten && bad.failedSite == LootPlan::kSiteHookB &&
                     std::memcmp(rig.block + plan.magnet, rig.assembled.sites[LootPlan::kSiteEntry].bytes, 9) == 0,
                 "loose site differs: loose off, entry written");
@@ -2015,8 +2252,7 @@ namespace
         LootInteract::Tracked t{};
         t.id = 42;
         t.kind = kind;
-        t.firstSeenMs = now;
-        t.lastSeenMs = now;
+        t.firstSeenMs = t.limitMs = t.lastLookMs = t.lastSeenMs = now;
         return t;
     }
 
@@ -2074,34 +2310,111 @@ namespace
         using namespace LootInteract;
         const std::uint32_t P = 7;
         StepConfig cfg;
-        cfg.corpseDelayMs = 1000;
+        cfg.extraDelayMs = 1000;
         const std::uint32_t now = 100000;
         const auto nothing = [](std::uint32_t, Observation&) {};
 
-        // An ordinary body: delay, accept, 500 ms and 3 confirmed passes, one loot event. +0x2E never
+        // An ordinary body, ready at the first look: 3 passes, accept, 500 ms and 3 confirmed passes, one loot event. +0x2E never
         // changes (the game does not set it after our event) and nothing follows.
         for (Kind kind : { kKindCorpse, kKindCreature })
         {
             Tracked t = NewTracked(kind, now);
             Observation o = ReadyOffer(10);
-            for (std::uint32_t ms = 0; ms < 1000; ms += 100)
-                CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "a body waits corpse_delay_s");
-            Action a = Step(t, o, now + 1000, P, cfg);
-            CHECK(a.type == kActAccept && a.id == 10, "accept after the delay");
+            for (std::uint32_t ms = 0; ms < 200; ms += 100)
+                CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "two passes are not enough");
+            Action a = Step(t, o, now + 200, P, cfg);
+            CHECK(a.type == kActAccept && a.id == 10 && t.info.firstReady == 1, "accept in the third pass: extra_corpse_delay_s doesn't count here");
             GameAccepts(o, P);
-            for (std::uint32_t ms = 1100; ms < 1500; ms += 100)
+            for (std::uint32_t ms = 300; ms < 700; ms += 100)
                 CHECK(Step(t, o, now + ms, P, cfg).type == kActNone, "the loot event waits 500 ms after the accept");
-            a = Step(t, o, now + 1500, P, cfg);
-            CHECK(a.type == kActLoot && a.id == 10 && t.info.end == kEndLootSent, "one loot event with the accepted id, 1.5 s after first sight");
-            const Counts n = RunSteps(t, o, now, 1600, 60000, P, cfg, 0, nothing);
+            o.lock = kLockYes;
+            a = Step(t, o, now + 700, P, cfg);
+            CHECK(a.type == kActLoot && a.id == 10 && t.info.end == kEndLootSent, "one loot event with the accepted id, 0.7 s after first sight");
+            CHECK(t.info.at[kAtReady] == 1 && t.info.at[kAtAccept] == 201 && t.info.at[kAtConfirm] == 301 && t.info.at[kAtRoll] == 701 &&
+                    t.info.at[kAtLoot] == 701, "the times after the first look");
+            const Counts n = RunSteps(t, o, now, 800, 60000, P, cfg, 0, nothing);
             CHECK(n.accepts == 0 && n.loots == 0 && t.accepts == 1 && t.loots == 1 && t.phase == kPhaseDone, "nothing more for a minute");
+        }
+        // Seen before it was ready: then extra_corpse_delay_s counts, from the first ready look on.
+        for (std::uint32_t delay : { 0u, 150u, 1000u, 5000u })
+        {
+            StepConfig late = cfg;
+            late.extraDelayMs = delay;
+            Tracked t = NewTracked(kKindCreature, now);
+            Observation o = ReadyOffer(10);
+            o.setupDone = false;
+            std::uint32_t acceptedAt = 0;
+            for (std::uint32_t ms = 0; ms < 9000 && acceptedAt == 0; ms += 50)
+            {
+                o.setupDone = ms >= 1000 && ms != 1100; // not ready again for one look: the wait goes on, the passes start again
+                if (Step(t, o, now + ms, P, late).type == kActAccept)
+                    acceptedAt = ms;
+            }
+            CHECK(acceptedAt == (std::max)(1250u, 1000 + delay) && t.info.firstReady == 0 && t.info.at[kAtReady] == 1001,
+                "extra delay %u: accept at %u ms", delay, acceptedAt);
+        }
+        // fast_second_phase: the loot event follows the proof of the roll. Without the proof, or
+        // without the setting, it takes 500 ms. With a list it needs the proof, for 2 s at most.
+        for (int fast = 0; fast < 2; ++fast)
+            for (int list = 0; list < 2; ++list)
+                for (std::uint32_t rollAt : { 150u, 350u, 620u, 1500u, 5000u })
+                {
+                    StepConfig c = cfg;
+                    c.fastSecondPhase = fast != 0;
+                    c.needRoll = list != 0;
+                    Tracked t = NewTracked(kKindCreature, now);
+                    Observation o = ReadyOffer(10);
+                    std::uint32_t lootAt = 0;
+                    for (std::uint32_t ms = 0; ms < 9000; ms += 50) // accept at 100, confirmed at 150
+                    {
+                        o.lock = ms >= rollAt ? kLockYes : kLockNo;
+                        const Action a = Step(t, o, now + ms, P, c);
+                        if (a.type == kActAccept)
+                            GameAccepts(o, P);
+                        lootAt = a.type == kActLoot ? ms : lootAt;
+                    }
+                    const std::uint32_t proof = (rollAt + 49) / 50 * 50;
+                    const std::uint32_t want = fast != 0 && proof < 600 ? proof : list == 0 ? 600 : rollAt > 2000 ? 0 : (std::max)(600u, proof);
+                    CHECK(lootAt == want && t.phase == kPhaseDone && t.info.end == (want != 0 ? kEndLootSent : kEndNotRolled),
+                        "fast %d, list %d, roll at %u: loot event at %u, not %u", fast, list, rollAt, lootAt, want);
+                }
+        // The player leaves and comes back.
+        {
+            Tracked t = NewTracked(kKindCorpse, now);
+            Observation o = ReadyOffer(10);
+            StepConfig late = cfg;
+            o.setupDone = false;
+            Step(t, o, now, P, late);
+            o.setupDone = true;
+            CHECK(Step(t, o, now + 100, P, late).type == kActNone && !Return(t, now + 100, false), "ready since 100 ms, the wait is 1 s");
+            CHECK(!Return(t, now + 20000, true) && t.passes == 0 && t.limitMs == now + 20000, "back after 20 s");
+            CHECK(Step(t, o, now + 20000, P, late).type == kActNone && Step(t, o, now + 20016, P, late).type == kActNone &&
+                    Step(t, o, now + 20033, P, late).type == kActAccept, "only the three looks start again, not the wait");
+            // Never confirmed: 3 accepts, then given up until he has left once more.
+            std::uint32_t at = now + 20033;
+            int accepts = 1;
+            for (; t.phase != kPhaseDone; at += 50)
+            {
+                Return(t, at, false);
+                accepts += Step(t, o, at, P, late).type == kActAccept ? 1 : 0;
+            }
+            CHECK(accepts == 3 && GaveUp(t) && t.info.end == kEndNotAccepted, "given up after 3 accepts");
+            for (std::uint32_t end = at + 60000; at < end; at += 50)
+            {
+                REQUIRE(!Return(t, at, false) && Step(t, o, at, P, late).type == kActNone, "nothing while he stays");
+            }
+            CHECK(Return(t, at + kAwayMs + 50, true) && t.phase == kPhaseOffer && t.accepts == 0, "away and back: another attempt");
+            t.phase = kPhaseDone;
+            t.loots = 1;
+            t.info.end = kEndLootSent;
+            CHECK(!GaveUp(t) && !Return(t, at + 5000, true) && t.phase == kPhaseDone, "a body that got its loot event stays done");
         }
         // Delay 0: still 3 ready passes before the accept and 3 confirmed ones before the loot event,
         // however much time lies between them.
         for (std::uint32_t gap : { 100u, 200u, 1000u })
         {
             StepConfig fast = cfg;
-            fast.corpseDelayMs = 0;
+            fast.extraDelayMs = 0;
             Tracked t = NewTracked(kKindCorpse, now);
             Observation o = ReadyOffer(10);
             CHECK(Step(t, o, now, P, fast).type == kActNone && Step(t, o, now + gap, P, fast).type == kActNone, "two passes are not enough");
@@ -2157,7 +2470,7 @@ namespace
                 // After the accept.
                 o = ReadyOffer(5);
                 t = NewTracked(kKindCreature, now);
-                CHECK(RunSteps(t, o, now, 0, 1000, P, cfg, 1, nothing).accepts == 1, "accepted");
+                CHECK(RunSteps(t, o, now, 0, 400, P, cfg, 1, nothing).accepts == 1, "accepted");
                 rule.breakIt(o);
                 n = RunSteps(t, o, now, 1100, 10000, P, cfg, 0, nothing);
                 CHECK(n.accepts == 0 && n.loots == 0, "%s after the accept: no loot event", rule.what);
@@ -2201,7 +2514,7 @@ namespace
                 Tracked t = NewTracked(kind, now);
                 Observation o = ReadyOffer(3);
                 o.lock = kLockYes;
-                RunSteps(t, o, now, 0, kind == kKindChest ? 400 : 1000, P, cfg, variant < 3 ? 0 : 1, nothing);
+                RunSteps(t, o, now, 0, 400, P, cfg, variant < 3 ? 0 : 1, nothing);
                 CHECK(t.accepts == 1 && t.loots == 0, "control: one accept (%d)", variant);
                 if (variant % 3 == 0)
                     GameAccepts(o, P + 1); // another player the magnet has not seen
@@ -2241,7 +2554,7 @@ namespace
                 t = NewTracked(when == 2 ? kKindChest : kKindCorpse, now);
                 o = ReadyOffer(6);
                 o.lock = kLockYes;
-                const std::uint32_t at = when == 0 ? 300u : when == 1 ? 1200u : 400u;
+                const std::uint32_t at = when == 0 ? 100u : 400u;
                 n = RunSteps(t, o, now, 0, 20000, P, cfg, 1, [&](std::uint32_t ms, Observation& x) { x.foreignOwner = ms == at; });
                 CHECK(n.accepts == (when == 0 ? 0 : 1) && n.loots == 0 && t.info.end == kEndOtherPlayer, "a guest for one pass (%d): left alone",
                     when);
@@ -2496,25 +2809,33 @@ namespace
         const std::uint16_t randomChest = templateIndex("LootChest_Random_silver");
         CHECK(fixedChest != 0xFFFF && randomChest != 0xFFFF && LootTables::kTemplates[9].kind != LootTables::kKindChest, "templates");
 
+        // A body belongs to whoever sent the first event for it.
+        CHECK(record.ClaimBody(10, 3, false, 70, kMe) == kClaimOk && record.ClaimBody(10, 3, false, 71, kMe + 1) == kClaimHandled &&
+                record.ClaimBody(10, 3, true, 70, kMe + 1) == kClaimHandled && record.FindBody(10, 3)->accepts == 1 && record.FindBody(10, 3)->sentId == 70,
+            "no accept and no loot event for somebody else");
+        record.EndBody(10, 3, kMe + 1);
+        CHECK(record.FindBody(10, 3)->done == 0 && record.ClaimBody(10, 3, true, 70, kMe) == kClaimOk, "nor can he end it");
+        record.Clear();
+
         // Bodies: up to 3 accepts until the one loot event.
         record.Clear();
-        CHECK(record.FindBody(10, 3) == nullptr && record.ClaimBody(10, 3, false, 70) == kClaimOk && record.ClaimBody(10, 3, false, 71) == kClaimOk &&
-                record.ClaimBody(10, 3, false, 72) == kClaimOk,
+        CHECK(record.FindBody(10, 3) == nullptr && record.ClaimBody(10, 3, false, 70, kMe) == kClaimOk && record.ClaimBody(10, 3, false, 71, kMe) == kClaimOk &&
+                record.ClaimBody(10, 3, false, 72, kMe) == kClaimOk,
             "accepts of one body");
-        CHECK(record.ClaimBody(10, 3, false, 73) == kClaimHandled && record.FindBody(10, 3)->accepts == 3 && record.FindBody(10, 3)->sentId == 72 &&
+        CHECK(record.ClaimBody(10, 3, false, 73, kMe) == kClaimHandled && record.FindBody(10, 3)->accepts == 3 && record.FindBody(10, 3)->sentId == 72 &&
                 record.FindBody(10, 3)->done == 0,
             "at most 3, and the last one is known");
-        CHECK(record.ClaimBody(10, 3, true, 72) == kClaimOk && record.BodyCount() == 1 && record.FindBody(10, 3)->done != 0, "one loot event");
-        CHECK(record.ClaimBody(10, 3, true, 72) == kClaimHandled && record.ClaimBody(10, 3, false, 72) == kClaimHandled, "then nothing");
-        CHECK(record.ClaimBody(10, 4, true, 1) == kClaimOk && record.ClaimBody(11, 3, true, 1) == kClaimOk && record.BodyCount() == 3,
+        CHECK(record.ClaimBody(10, 3, true, 72, kMe) == kClaimOk && record.BodyCount() == 1 && record.FindBody(10, 3)->done != 0, "one loot event");
+        CHECK(record.ClaimBody(10, 3, true, 72, kMe) == kClaimHandled && record.ClaimBody(10, 3, false, 72, kMe) == kClaimHandled, "then nothing");
+        CHECK(record.ClaimBody(10, 4, true, 1, kMe) == kClaimOk && record.ClaimBody(11, 3, true, 1, kMe) == kClaimOk && record.BodyCount() == 3,
             "another template or id is another body");
-        CHECK(record.ClaimBody(11, 3, true, 1) == kClaimHandled, "a loot event without an accept counts as well");
-        CHECK(record.ClaimBody(12, 3, false, 1) == kClaimOk, "accepted");
-        record.EndBody(12, 4);
-        record.EndBody(13, 3);
+        CHECK(record.ClaimBody(11, 3, true, 1, kMe) == kClaimHandled, "a loot event without an accept counts as well");
+        CHECK(record.ClaimBody(12, 3, false, 1, kMe) == kClaimOk, "accepted");
+        record.EndBody(12, 4, kMe);
+        record.EndBody(13, 3, kMe);
         CHECK(record.FindBody(12, 3)->done == 0 && record.BodyCount() == 4, "the end of another one");
-        record.EndBody(12, 3);
-        CHECK(record.ClaimBody(12, 3, false, 1) == kClaimHandled && record.ClaimBody(12, 3, true, 1) == kClaimHandled, "ended: no more events");
+        record.EndBody(12, 3, kMe);
+        CHECK(record.ClaimBody(12, 3, false, 1, kMe) == kClaimHandled && record.ClaimBody(12, 3, true, 1, kMe) == kClaimHandled, "ended: no more events");
 
         // Corpse containers placed in the world keep their id, except for the load count. They stay
         // in the record. An attempt that had not ended is over once the corpse was unloaded.
@@ -2542,8 +2863,8 @@ namespace
                             continue; // the same id without a lookup in between: nobody can know
                         record.Clear();
                         g_aliveNow.clear();
-                        CHECK(record.ClaimBody(id, placed, false, 70) == kClaimOk &&
-                                (looted == 0 || record.ClaimBody(id, placed, true, 70) == kClaimOk),
+                        CHECK(record.ClaimBody(id, placed, false, 70, kMe) == kClaimOk &&
+                                (looted == 0 || record.ClaimBody(id, placed, true, 70, kMe) == kClaimOk),
                             "first visit");
                         if (how == 2)
                             g_aliveNow = { { id, otherCorpse } };
@@ -2558,9 +2879,9 @@ namespace
                         }
                         const std::uint32_t now = SceneId(5, loads, 7);
                         const HandledRecord::Body* body = record.FindBody(now, placed);
-                        CHECK(body != nullptr && body->done != 0 && record.ClaimBody(now, placed, false, 71) == kClaimHandled &&
-                                record.ClaimBody(now, placed, true, 70) == kClaimHandled &&
-                                record.ClaimBody(id, placed, true, 70) == kClaimHandled && record.FindBody(now, placed) == body &&
+                        CHECK(body != nullptr && body->done != 0 && record.ClaimBody(now, placed, false, 71, kMe) == kClaimHandled &&
+                                record.ClaimBody(now, placed, true, 70, kMe) == kClaimHandled &&
+                                record.ClaimBody(id, placed, true, 70, kMe) == kClaimHandled && record.FindBody(now, placed) == body &&
                                 record.BodyCount() == 1,
                             "looted %d, loaded again (%u, case %d): no more events", looted, loads, how);
                         g_aliveNow.clear();
@@ -2573,7 +2894,7 @@ namespace
             // Other entities with a similar id. Each template has its own entry.
             record.Clear();
             g_aliveNow.clear();
-            CHECK(record.ClaimBody(id, placed, true, 70) == kClaimOk, "looted");
+            CHECK(record.ClaimBody(id, placed, true, 70, kMe) == kClaimOk, "looted");
             sweeps(1);
             CHECK(record.FindBody(SceneId(5, 1, 8), placed) == nullptr && record.FindBody(SceneId(4, 1, 7), placed) == nullptr &&
                     record.FindBody(SceneId(5, 1, 7 + (1 << 17)), placed) == nullptr &&
@@ -2581,21 +2902,21 @@ namespace
                     record.FindBody(id, otherCorpse) == nullptr && record.FindBody(SceneId(5, 2, 7), otherCorpse) == nullptr &&
                     record.BodyCount() == 1,
                 "another index, part, kind of id or template is another body");
-            CHECK(record.ClaimBody(SceneId(5, 2, 7), otherCorpse, true, 1) == kClaimOk && record.BodyCount() == 2, "another template");
+            CHECK(record.ClaimBody(SceneId(5, 2, 7), otherCorpse, true, 1, kMe) == kClaimOk && record.BodyCount() == 2, "another template");
             sweeps(5);
-            CHECK(record.ClaimBody(SceneId(5, 3, 7), placed, true, 1) == kClaimHandled &&
-                    record.ClaimBody(SceneId(5, 0, 7), otherCorpse, true, 1) == kClaimHandled && record.BodyCount() == 2,
+            CHECK(record.ClaimBody(SceneId(5, 3, 7), placed, true, 1, kMe) == kClaimHandled &&
+                    record.ClaimBody(SceneId(5, 0, 7), otherCorpse, true, 1, kMe) == kClaimHandled && record.BodyCount() == 2,
                 "neither of them erases the other one");
             // Still loaded, or no clear answer: the attempt may go on.
             for (int unclear = 0; unclear < 2; ++unclear)
             {
                 record.Clear();
                 g_aliveNow = { { id, placed } };
-                CHECK(record.ClaimBody(id, placed, false, 70) == kClaimOk, "accept");
+                CHECK(record.ClaimBody(id, placed, false, 70, kMe) == kClaimOk, "accept");
                 g_aliveUnknown = unclear != 0;
                 sweeps(5);
                 g_aliveUnknown = false;
-                CHECK(record.FindBody(id, placed)->done == 0 && g_goneIds.empty() && record.ClaimBody(id, placed, true, 70) == kClaimOk,
+                CHECK(record.FindBody(id, placed)->done == 0 && g_goneIds.empty() && record.ClaimBody(id, placed, true, 70, kMe) == kClaimOk,
                     "case %d: not unloaded, one loot event", unclear);
             }
             // As before: placed creatures and plants, unknown templates and spawned corpses. All bits
@@ -2606,11 +2927,11 @@ namespace
                 const std::uint32_t first = k == 3 ? id & ~kSceneBit : id;
                 record.Clear();
                 g_aliveNow.clear();
-                CHECK(record.ClaimBody(first, tmpl, true, 70) == kClaimOk && record.FindBody(first ^ 0x40000u, tmpl) == nullptr &&
-                        record.FindBody(first ^ 0x80000u, tmpl) == nullptr && record.ClaimBody(first, tmpl, true, 70) == kClaimHandled,
+                CHECK(record.ClaimBody(first, tmpl, true, 70, kMe) == kClaimOk && record.FindBody(first ^ 0x40000u, tmpl) == nullptr &&
+                        record.FindBody(first ^ 0x80000u, tmpl) == nullptr && record.ClaimBody(first, tmpl, true, 70, kMe) == kClaimHandled,
                     "kind %d: another load count is another entity", k);
                 sweeps(1);
-                CHECK(record.BodyCount() == 0 && g_goneIds.size() == 1 && record.ClaimBody(first, tmpl, true, 70) == kClaimOk,
+                CHECK(record.BodyCount() == 0 && g_goneIds.size() == 1 && record.ClaimBody(first, tmpl, true, 70, kMe) == kClaimOk,
                     "kind %d: gone, so a new one under its id is new", k);
             }
             // An unfinished one is looked up in every pass, also among 4000 others: after 4 loads, its
@@ -2620,10 +2941,10 @@ namespace
             for (std::uint32_t i = 0; i < 4000; ++i)
             {
                 const std::uint16_t tmpl = i % 2 != 0 ? placed : creature;
-                CHECK(record.ClaimBody(1000 + i, tmpl, i % 3 != 0, 1) == kClaimOk, "fill");
+                CHECK(record.ClaimBody(1000 + i, tmpl, i % 3 != 0, 1, kMe) == kClaimOk, "fill");
                 g_aliveNow.push_back({ 1000 + i, tmpl });
             }
-            CHECK(record.ClaimBody(id, placed, false, 70) == kClaimOk && record.ClaimBody(SceneId(5, 1, 8), placed, true, 1) == kClaimOk,
+            CHECK(record.ClaimBody(id, placed, false, 70, kMe) == kClaimOk && record.ClaimBody(SceneId(5, 1, 8), placed, true, 1, kMe) == kClaimOk,
                 "one is unfinished, the other is looted");
             sweeps(1);
             CHECK(g_aliveAsked == kRecordSweep + 1 && g_goneIds.size() == 1 && g_goneIds[0] == id && record.FindBody(id, placed) != nullptr &&
@@ -2633,8 +2954,8 @@ namespace
             CHECK(g_aliveAsked == kRecordSweep, "and no more than the usual lookups (%d)", g_aliveAsked);
             // After 10 s without a pass: all of them are over, without a lookup, and nothing else is.
             for (std::uint32_t i = 10; i < 13; ++i)
-                CHECK(record.ClaimBody(SceneId(5, 1, i), i == 12 ? otherCorpse : placed, false, 1) == kClaimOk, "unfinished");
-            CHECK(record.ClaimBody(SceneId(5, 1, 13), creature, false, 1) == kClaimOk, "a placed creature");
+                CHECK(record.ClaimBody(SceneId(5, 1, i), i == 12 ? otherCorpse : placed, false, 1, kMe) == kClaimOk, "unfinished");
+            CHECK(record.ClaimBody(SceneId(5, 1, 13), creature, false, 1, kMe) == kClaimOk, "a placed creature");
             const int count = record.BodyCount();
             g_goneIds.clear();
             g_aliveAsked = 0;
@@ -2651,16 +2972,16 @@ namespace
             record.Clear();
             g_aliveNow.clear();
             for (std::uint32_t i = 0; i < HandledRecord::kBodies; ++i)
-                CHECK(record.ClaimBody(SceneId(5, 0, i), placed, i % 2 != 0, 1) == kClaimOk, "fill");
+                CHECK(record.ClaimBody(SceneId(5, 0, i), placed, i % 2 != 0, 1, kMe) == kClaimOk, "fill");
             sweeps(HandledRecord::kBodies);
             CHECK(record.BodyCount() == HandledRecord::kBodies && g_goneIds.size() == static_cast<std::size_t>(HandledRecord::kBodies) &&
                     g_aliveAsked == HandledRecord::kBodies,
                 "full: %d entries, %d lookups", record.BodyCount(), g_aliveAsked);
             bool handled = true;
             for (std::uint32_t i = 0; i < HandledRecord::kBodies; ++i)
-                handled = handled && record.ClaimBody(SceneId(5, i, i), placed, (i & 4) != 0, 1) == kClaimHandled;
-            CHECK(handled && !record.BodiesFull() && record.ClaimBody(SceneId(6, 0, 1), placed, false, 1) == kClaimFull &&
-                    record.ClaimBody(1, creature, true, 1) == kClaimFull && record.BodiesFull(),
+                handled = handled && record.ClaimBody(SceneId(5, i, i), placed, (i & 4) != 0, 1, kMe) == kClaimHandled;
+            CHECK(handled && !record.BodiesFull() && record.ClaimBody(SceneId(6, 0, 1), placed, false, 1, kMe) == kClaimFull &&
+                    record.ClaimBody(1, creature, true, 1, kMe) == kClaimFull && record.BodiesFull(),
                 "full: the known ones stay handled, and new ones get no event");
             {
                 LARGE_INTEGER frequency{};
@@ -2672,7 +2993,7 @@ namespace
                     static_cast<double>(LootRuntime::QpcNow() - start) * 1e3 / static_cast<double>(frequency.QuadPart), g_aliveAsked);
             }
             record.Clear();
-            CHECK(record.FindBody(SceneId(5, 0, 1), placed) == nullptr && record.ClaimBody(SceneId(5, 0, 1), placed, false, 1) == kClaimOk,
+            CHECK(record.FindBody(SceneId(5, 0, 1), placed) == nullptr && record.ClaimBody(SceneId(5, 0, 1), placed, false, 1, kMe) == kClaimOk,
                 "another world starts empty");
         }
 
@@ -2788,7 +3109,7 @@ namespace
 
         // Sweep: bodies leave only when the game says they are gone; chests keep their places.
         record.Clear();
-        CHECK(record.ClaimBody(10, 3, true, 1) == kClaimOk && record.ClaimBody(10, 4, true, 1) == kClaimOk && record.ClaimBody(11, 3, true, 1) == kClaimOk &&
+        CHECK(record.ClaimBody(10, 3, true, 1, kMe) == kClaimOk && record.ClaimBody(10, 4, true, 1, kMe) == kClaimOk && record.ClaimBody(11, 3, true, 1, kMe) == kClaimOk &&
                 record.ClaimChest(50, 9, at, false) == kClaimOk && record.FindChest(51, 9, at) != nullptr,
             "three bodies, a chest with two ids");
         g_aliveNow = { { 10, 3 }, { 11, 7 }, { 50, 9 }, { 51, 9 } }; // 10/4 and 11/3: the id has another template now
@@ -2804,7 +3125,7 @@ namespace
         for (int i = 0; i < 10; ++i)
             record.Sweep(alive, gone, nullptr);
         CHECK(record.BodyCount() == 1 && record.FindBody(10, 3) != nullptr && g_goneIds.size() == 2, "two bodies gone, one still there");
-        CHECK(record.ClaimBody(10, 3, true, 1) == kClaimHandled && record.ClaimBody(11, 3, true, 1) == kClaimOk, "a new body under an old id is new");
+        CHECK(record.ClaimBody(10, 3, true, 1, kMe) == kClaimHandled && record.ClaimBody(11, 3, true, 1, kMe) == kClaimOk, "a new body under an old id is new");
         CHECK(record.ChestCount() == 2, "places that can't be read change nothing");
         const std::int64_t slid[3] = { at[0] + 3 * M, at[1], at[2] }, elsewhere[3] = { at[0] + 100 * M, at[1], at[2] };
         g_aliveNow = { { 50, 9, slid }, { 51, 9, at } };
@@ -2844,11 +3165,11 @@ namespace
 
         // Full: nothing is evicted and new entities get nothing.
         for (int i = 0; i < HandledRecord::kBodies; ++i)
-            CHECK(record.ClaimBody(1000u + i, 1, (i & 1) != 0, 1) == kClaimOk, "body %d", i);
-        CHECK(!record.BodiesFull() && record.ClaimBody(1, 1, true, 1) == kClaimFull && record.ClaimBody(1, 1, false, 1) == kClaimFull &&
+            CHECK(record.ClaimBody(1000u + i, 1, (i & 1) != 0, 1, kMe) == kClaimOk, "body %d", i);
+        CHECK(!record.BodiesFull() && record.ClaimBody(1, 1, true, 1, kMe) == kClaimFull && record.ClaimBody(1, 1, false, 1, kMe) == kClaimFull &&
                 record.BodiesFull(),
             "full: no event for a new body");
-        CHECK(record.ClaimBody(1001, 1, true, 1) == kClaimHandled && record.ClaimBody(1000, 1, true, 1) == kClaimOk, "known bodies keep their state");
+        CHECK(record.ClaimBody(1001, 1, true, 1, kMe) == kClaimHandled && record.ClaimBody(1000, 1, true, 1, kMe) == kClaimOk, "known bodies keep their state");
         for (int i = 0; i < HandledRecord::kChests; ++i)
         {
             const std::int64_t place[3] = { i * 2 * M, 0, 0 };
@@ -2890,7 +3211,7 @@ namespace
         for (int i = 0; i < HandledRecord::kChests / kRecordSweepSkip; ++i)
             record.Sweep(alive, gone, nullptr);
         CHECK(record.FindChest(55555, 1, last) == nullptr && g_aliveAsked <= 1, "cleared within 64 passes (%d lookups)", g_aliveAsked);
-        CHECK(record.BodyCount() == 0 && record.ChestCount() == HandledRecord::kChests && record.ClaimBody(1, 1, true, 1) == kClaimOk,
+        CHECK(record.BodyCount() == 0 && record.ChestCount() == HandledRecord::kChests && record.ClaimBody(1, 1, true, 1, kMe) == kClaimOk,
             "gone bodies make room, chests never do");
 
         // Hours of play: 20,000 bodies and looted plants, 50 of them there at a time, are never
@@ -2900,19 +3221,19 @@ namespace
             record.Clear();
             g_aliveNow.clear();
             for (int i = 0; i < placed; ++i)
-                CHECK(record.ClaimBody(SceneId(9, 0, i), templateIndex("LootContainer_Enemy_Corpse_Scavenger_01_a"), true, 1) == kClaimOk, "fill");
+                CHECK(record.ClaimBody(SceneId(9, 0, i), templateIndex("LootContainer_Enemy_Corpse_Scavenger_01_a"), true, 1, kMe) == kClaimOk, "fill");
             bool ok = true;
             int most = 0;
             for (std::uint32_t id = 1; id <= 20000; ++id)
             {
                 g_aliveNow.push_back({ id, 2 });
-                ok = ok && record.ClaimBody(id, 2, false, 1) == kClaimOk && record.ClaimBody(id, 2, true, 1) == kClaimOk;
+                ok = ok && record.ClaimBody(id, 2, false, 1, kMe) == kClaimOk && record.ClaimBody(id, 2, true, 1, kMe) == kClaimOk;
                 if (g_aliveNow.size() > 50)
                     g_aliveNow.erase(g_aliveNow.begin());
                 for (int pass = 0; pass < 5; ++pass) // one new body per half second
                     record.Sweep(alive, gone, nullptr);
                 for (const auto& e : g_aliveNow)
-                    ok = ok && record.ClaimBody(e.first, 2, true, 1) == kClaimHandled;
+                    ok = ok && record.ClaimBody(e.first, 2, true, 1, kMe) == kClaimHandled;
                 if (id > 2000)
                     most = (std::max)(most, record.BodyCount());
             }
@@ -3347,19 +3668,19 @@ namespace
         e.taken = 2;
         CHECK(note(kHookNReached, 8.0f).log && !note(kHookNReached, 1.0f).log, "a second loot event: one line, at any distance");
 
-        // The ring keeps 16 lines in order, and counts the others.
+        // The ring keeps 32 lines in order, and counts the others.
         static LooseRing ring;
         LooseTry line;
         CHECK(!ring.Pop(line), "empty");
         for (std::uint32_t round = 0; round < 3; ++round)
         {
-            for (std::uint32_t i = 0; i < 20; ++i)
+            for (std::uint32_t i = 0; i < 40; ++i)
             {
                 line = MakeTry(kSightBlocked, i);
                 line.id = round * 100 + i;
                 ring.Push(line);
             }
-            CHECK(ring.Lost() == (round + 1) * 4, "4 lost");
+            CHECK(ring.Lost() == (round + 1) * (40 - LooseRing::kSize), "8 lost");
             for (std::uint32_t i = 0; i < LooseRing::kSize; ++i)
                 CHECK(ring.Pop(line) && line.id == round * 100 + i && line.tick == i, "line %u", i);
             CHECK(!ring.Pop(line), "empty again");
@@ -3376,6 +3697,11 @@ namespace
         CHECK(limit.Allow(line), "another world");
         line.outcome = kNoItemId;
         CHECK(limit.Allow(line), "another result");
+        line.reason = kReasonExcluded;
+        CHECK(limit.Allow(line) && !limit.Allow(line), "another reason");
+        line.laterTaken = true;
+        CHECK(limit.Allow(line) && !limit.Allow(line), "taken later");
+        limit.repeated = 1;
         for (std::uint32_t id = 1000; limit.count < LooseLimit::kMax; ++id)
         {
             line.id = id;
@@ -3401,9 +3727,13 @@ namespace
         for (int i = 0; i < 16; ++i)
             line.guid[i] = static_cast<std::uint8_t>(i * 17);
         line.cls = kClassGround;
+        line.height = 0.6f;
+        line.rays = 3;
+        line.reason = ReasonOf(line);
         CHECK(std::string(FormatLooseTry(line, text, sizeof(text))) ==
-                "loose item sight_blocked | id=4321 guid=00112233445566778899aabbccddeeff world=2 player=1000.5/0.0/-300.0 | class=ground "
-                "d=1.75 | stage=0 events=0 | rights=0x3F | data=live item=0xC9B66BB7 amount=3 area_loot=0",
+                "item name=- id=0xC9B66BB7 amount=3 class=ground dist=1.8 dh=0.6 reason=sight_blocked rays=3 later_taken=0 | sight_blocked "
+                "entity=4321 guid=00112233445566778899aabbccddeeff world=2 player=1000.5/0.0/-300.0 | stage=0 events=0 | rights=0x3F | "
+                "data=live area_loot=0",
             "'%s'", text);
         line.source = kItemTemplate;
         line.areaLoot = true;
@@ -3412,15 +3742,20 @@ namespace
         line.stage = 2;
         line.events = 2;
         const std::string hookN = FormatLooseTry(line, text, sizeof(text));
-        CHECK(hookN.find("loose item hook_n_reached |") == 0 && hookN.find("class=drop") != std::string::npos &&
-                hookN.find("stage=2 events=2") != std::string::npos && hookN.find("data=template item=0xC9B66BB7 amount=3 area_loot=1") != std::string::npos,
+        CHECK(hookN.find("item name=- id=0xC9B66BB7 amount=3 class=drop") == 0 && hookN.find("| hook_n_reached entity=") != std::string::npos &&
+                hookN.find("stage=2 events=2") != std::string::npos && hookN.find("data=template area_loot=1") != std::string::npos,
             "'%s'", text);
         const char* names[kLooseOutcomes] = { "no_pickup_data", "sight_blocked", "sight_or_base_rights", "stopped_before_hook_b_unknown",
-            "inventory_refused", "no_item_id", "can_take_refused_unknown", "hook_n_reached" };
+            "inventory_refused", "no_item_id", "can_take_refused_unknown", "hook_n_reached", "partial_refused" };
+        const char* reasons[kLooseOutcomes] = { "item_unreadable", "sight_blocked", "unknown", "unknown", "inventory_full", "item_unreadable",
+            "item_unreadable", "repeat_filter", "partial_stack" };
         for (int i = 0; i < kLooseOutcomes; ++i)
         {
             line.outcome = static_cast<LooseOutcome>(i);
-            CHECK(std::string(FormatLooseTry(line, text, sizeof(text))).find(std::string("loose item ") + names[i] + " |") == 0, "'%s'", text);
+            line.reason = ReasonOf(line);
+            CHECK(std::string(FormatLooseTry(line, text, sizeof(text))).find(std::string(" | ") + names[i] + " entity=") != std::string::npos &&
+                    std::strstr(text, (std::string(" reason=") + reasons[i] + " ").c_str()) != nullptr,
+                "'%s'", text);
         }
         for (ItemSource source : { kItemUnreadable, kItemMissing })
         {
@@ -3430,35 +3765,36 @@ namespace
             unknown.rights = Rights{};
             const std::string out = FormatLooseTry(unknown, text, sizeof(text));
             CHECK(out.find("guid=unreadable") != std::string::npos && out.find("rights=unknown") != std::string::npos &&
-                    out.find(source == kItemMissing ? "data=missing item=- amount=- area_loot=1" : "data=unreadable item=- amount=- area_loot=unknown") !=
-                        std::string::npos,
+                    out.find(source == kItemMissing ? "data=missing area_loot=1" : "data=unreadable area_loot=unknown") != std::string::npos &&
+                    out.find("item name=- id=- amount=- ") == 0,
                 "'%s'", text);
         }
         std::memset(&line, 0xFF, sizeof(line));
         line.rights.known = line.areaLoot = line.haveGuid = true;
         line.source = kItemTemplate;
-        line.distance = -99999.9f;
+        line.distance = line.height = -99999.9f;
+        line.reason = kReasonOtherPlayer;
         for (float& p : line.player)
             p = -99999.9f;
         for (int outcome = 0; outcome <= 0xFF; outcome += outcome < kLooseOutcomes ? 1 : 0xFF - kLooseOutcomes)
         {
             line.outcome = static_cast<LooseOutcome>(outcome);
             const std::string out = FormatLooseTry(line, text, sizeof(text));
-            CHECK(out.size() < 400 && out.find("area_loot=1") == out.size() - 11, "outcome %d: %zu bytes", outcome, out.size());
+            CHECK(out.size() < 480 && out.find("area_loot=1") == out.size() - 11, "outcome %d: %zu bytes", outcome, out.size());
         }
         std::uint32_t totals[kLooseTotals];
         for (int i = 0; i < kLooseTotals; ++i)
             totals[i] = 100 + i;
         CHECK(std::string(FormatLooseTotals(totals, text, sizeof(text))) ==
-                "loose gates (tries/items) | before_hook_b=406: no_pickup_data=100/108 sight_blocked=101/109 sight_or_base_rights=102/110 "
-                "unknown=103/111 | refused by can_take=315: inventory=104/112 no_item_id=105/113 unknown=106/114 | hook_n_reached=107/115 "
-                "takes=116 repeats=117 | quick_retries=118 | calls not extended: rights=119 accessor=120",
+                "loose gates (tries/items) | before_hook_b=406: no_pickup_data=100/109 sight_blocked=101/110 sight_or_base_rights=102/111 "
+                "unknown=103/112 | refused by can_take=423: inventory=104/113 partial=108/117 no_item_id=105/114 unknown=106/115 | "
+                "hook_n_reached=107/116 takes=118 repeats=119 | quick_retries=120 | calls not extended: rights=121 accessor=122",
             "'%s'", text);
         for (std::uint32_t& t : totals)
             t = 0xFFFFFFFFu;
         // Logf has room for 767 characters, the end of the line included.
         const std::size_t length = std::strlen(FormatLooseTotals(totals, text, sizeof(text)));
-        CHECK(length < 640 && std::strstr(text, "accessor=4294967295") != nullptr, "the longest totals: %zu bytes", length);
+        CHECK(length < 680 && std::strstr(text, "accessor=4294967295") != nullptr, "the longest totals: %zu bytes", length);
     }
 
     // ---- hook C side with fake game functions (ExtRangeA cap, NearDecision filter, wrapper) ----
@@ -3489,129 +3825,6 @@ namespace
         LootRuntime::g_offsets.velocity = 0x4E0;
         LootRuntime::g_offsets.actor = 0x4E8;
         LootRuntime::g_offsets.inventory = 0x510;
-    }
-
-    void TestHookC(const LootPlan::Plan& plan)
-    {
-        using namespace LootRuntime;
-        static LootPatch::StubData data;
-        std::memset(&data, 0, sizeof(data));
-        g_data = &data;
-        g_offsets = plan.offsets;
-        SetLooseOffsets(); // the same as the plan's, see TestPlan
-        for (std::uint32_t off = 0; off + 8 <= sizeof(g_fakeRecord); off += 8)
-            std::memcpy(g_fakeRecord + off, &off, 4);
-        GameFns fns;
-        fns.getComponent = &FakeGetComponent;
-        fns.hasComponent = &FakeHas;
-        g_fns = fns;
-        g_effective.store(kRowDropsBit);
-        g_dropsRadius.store(8.0f);
-        g_groundRadius.store(8.0f);
-        ResetHookState();
-        for (int i = 0; i < 64; ++i)
-        {
-            std::memset(&g_fakeLoose[i], 0, sizeof(g_fakeLoose[i]));
-            g_fakeLoose[i].alo[0] = 0xFF; // marker: no ALO
-        }
-        // Entity 0..29: mined drops (ALO exclude 0); 30: Pick plant (exclude 1); 31: resting ground item.
-        for (int i = 0; i < 30; ++i)
-            g_fakeLoose[i].alo[0] = 0;
-        g_fakeLoose[30].alo[0] = 1;
-
-        // Other thread: no extension at all.
-        data.extThread = GetCurrentThreadId() + 1;
-        CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[0], 1000, 1.0f) == 0.0f, "ExtRangeA: other thread -> 0");
-        CHECK(LootNearDecision(1000) == 2, "NearDecision: other thread -> vanilla");
-
-        data.extThread = GetCurrentThreadId();
-        data.extActive = 1;
-        CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[30], 2030, 1.0f) == 0.0f, "Pick plant never extended");
-        CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[31], 2031, 1.0f) == 0.0f, "ground item with only row 2 -> 0");
-
-        // Put down by a player or alive: never extended, whatever the rows say and however it moves.
-        // 40-43: moving, 44-47: resting, 48-51: with AreaLootOverride{0} (looks like a mined drop).
-        g_effective.store(kRowGroundBit | kRowDropsBit);
-        const std::uint32_t vanillaBefore = g_counters.clsVanillaOnly.load();
-        static const std::uint8_t otherGuid[16] = { 0x54, 0x00, 0x0B, 0x27 };
-        for (int i = 0; i < 12; ++i)
-        {
-            FakeLoose& e = g_fakeLoose[40 + i];
-            const int what = i % 4;      // 0 own Inventory (torch, stack), 1 living (fish), 2 bait, 3 a plain drop
-            e.velocity[0] = i < 4 ? 5.0f : 0.0f;
-            e.alo[0] = i >= 8 ? 0 : 0xFF;
-            e.guid = what == 2 ? LootTables::kThrownBaits[i % LootTables::kThrownBaitCount] : i == 7 ? nullptr : otherGuid;
-            e.hasInventory = what == 0;
-            e.hasActor = what == 1;
-            const float range = LootExtRangeA(g_fakeRecord, &e, 4000u + i, 1.0f);
-            CHECK(range == (what == 3 ? 8.0f : 0.0f), "entity %d (%s): range %g", 40 + i,
-                what == 0 ? "own Inventory" : what == 1 ? "living" : what == 2 ? "bait" : "plain", range);
-        }
-        CHECK(g_counters.clsVanillaOnly.load() - vanillaBefore == 9, "nine left to the game");
-        for (const auto& bait : LootTables::kThrownBaits)
-        {
-            g_fakeLoose[52].guid = bait;
-            g_fakeLoose[52].velocity[0] = 5.0f;
-            g_looseCache.Clear();
-            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[52], 4100, 1.0f) == 0.0f, "every bait template");
-        }
-        // A type that this world doesn't know: an item could have it, so nothing is extended. The
-        // record slots hold their own offset as accessor, so one test entity shows every case.
-        for (std::uint32_t offset : { 0x470u, 0x478u, 0x480u, 0x4E0u, 0x4E8u, 0x510u })
-        {
-            const std::uint64_t accessor = offset, missing = 0;
-            std::memcpy(g_fakeRecord + offset, &missing, 8);
-            g_missingAccessors.store(0);
-            g_looseCache.Clear();
-            for (std::uint32_t i = 0; i < 12; ++i)
-                CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[40 + i], 4200 + i, 1.0f) == 0.0f, "no accessor at +0x%X: item %u isn't extended",
-                    offset, i);
-            const std::uint32_t bit = offset == 0x470 ? kAccAreaLoot : offset == 0x478 ? kAccAreaLootOverride
-                : offset == 0x480 ? kAccTransform : offset == 0x4E0 ? kAccVelocity : offset == 0x4E8 ? kAccActor : kAccInventory;
-            CHECK(g_missingAccessors.load() == bit, "kept for the log (0x%X)", g_missingAccessors.load());
-            std::memcpy(g_fakeRecord + offset, &accessor, 8);
-            g_looseCache.Clear();
-            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[43], 4300, 1.0f) == 8.0f, "with the accessor, the plain drop is extended");
-        }
-        g_missingAccessors.store(0);
-        g_effective.store(kRowDropsBit);
-
-        // Only items within the extended radius count: the others take no candidate slot (the cap
-        // below still lets 24 through, 9 of them used above), no back-off and are not `found`.
-        g_looseCache.Clear();
-        data.scratchId = 0;
-        data.scratchRange = 0.0f;
-        const std::uint32_t found = g_rowTotals[1].found.load(), capped = g_counters.capped.load();
-        for (int pass = 0; pass < 10; ++pass)
-            for (int i = 0; i < 30; ++i)
-                CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[i], 3000u + i, i == 0 ? std::nanf("") : 8.01f) == 0.0f, "8.01 m (or NaN) with 8 m");
-        CHECK(g_rowTotals[1].found.load() == found && g_counters.capped.load() == capped && data.scratchId == 0 && data.scratchRange == 0.0f,
-            "out of reach: not found, not capped, no scratch entry");
-        {
-            const LooseCache::Entry* e = g_looseCache.Find(3005, GetTickCount());
-            CHECK(e != nullptr && e->missed == 0 && e->extended == 0 && e->cls == kClassDrop, "out of reach: classified, no back-off");
-        }
-        g_dropsRadius.store(2.0f);
-        CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[1], 3001, 2.5f) == 0.0f && data.scratchId == 0,
-            "a radius below the vanilla range: beyond it only the game decides");
-        g_dropsRadius.store(8.0f);
-
-        // The 24-candidate cap (reset by the wrapper per magnet call): one simulated call.
-        int extended = 9;
-        for (int i = 0; i < 30; ++i)
-            extended += LootExtRangeA(g_fakeRecord, &g_fakeLoose[i], 1000 + i, 8.0f) > 0.0f ? 1 : 0;
-        CHECK(extended == static_cast<int>(kCandidateCap), "at most 24 extended candidates per call (%d)", extended);
-        CHECK(data.scratchId == 0 && data.scratchRange == 0.0f, "the items after the 24th don't keep the slot of the last one");
-        CHECK(g_rowTotals[1].found.load() - found == kCandidateCap - 9, "in reach: found");
-
-        data.scratchId = 1005;
-        data.scratchRange = 8.0f;
-        CHECK(LootNearDecision(1005) == 1, "first take");
-        CHECK(LootNearDecision(1005) == 0, "repeat within 1500 ms skipped");
-        CHECK(LootNearDecision(1006) == 2, "id != scratch -> vanilla");
-        data.extActive = 0;
-        g_data = nullptr;
-        g_effective.store(0);
     }
 
     void** FakeGetComponent(void* out, void* entity, std::uint64_t accessor)
@@ -3722,6 +3935,16 @@ namespace
         std::memcpy(record + 0x3C8, &infos, 8);
     }
 
+    // Is this player ours in the world of the last call?
+    bool IsMe(std::uint32_t id)
+    {
+        LootCore::MagnetCall call;
+        call.playerId = id;
+        call.world = LootRuntime::g_worldGeneration.load();
+        LootCore::PlayerPolicy policy;
+        return LootIdentity::ClientPolicy(call, policy) != LootCore::kVanilla;
+    }
+
     int g_passQueries = 0;
     void CountingQuery(void*, void*, std::uint64_t, const float*, std::uint32_t, std::uint8_t) { ++g_passQueries; }
     void IgnoreCleanup(void*, std::uint64_t, std::uint8_t) {}
@@ -3751,13 +3974,14 @@ namespace
         f.query = &CountingQuery;
         f.listCleanup = &IgnoreCleanup;
         f.rights = &FakeRights;
-        g_fns = f;
+        SetGameFns(f);
         SetLooseOffsets();
         const std::uint32_t looseOffsets[] = { 0x470, 0x478, 0x480, 0x4E0, 0x4E8, 0x510 };
         for (std::uint32_t offset : looseOffsets)
             std::memcpy(record + offset, &offset, 4);
         g_rights = RightsModel{};
         SetRightsRecord(record, g_rightsInfos);
+        SetInput(record);
         const std::uint32_t latched = g_passLatchedOff.exchange(0); // set by TestInteractPass; restored below
         g_data = &data;
         g_trampoline = &FakeTrampoline;
@@ -3818,10 +4042,10 @@ namespace
             call("no BasicPlayerInfos", true, kRightsUnknown);
             SetRightsRecord(record, g_rightsInfos);
             f.rights = nullptr;
-            g_fns = f;
+            SetGameFns(f);
             call("function not proven", true, kRightsUnknown);
             f.rights = &FakeRights;
-            g_fns = f;
+            SetGameFns(f);
             g_offsets.basicPlayerInfos = 0;
             call("offset unknown", true, kRightsUnknown);
             SetRightsRecord(record, g_rightsInfos);
@@ -3978,19 +4202,19 @@ namespace
         // empty tables, before the worker runs.
         auto seed = [&] {
             bool inserted = false;
-            g_looseCache.Clear();
-            g_looseCache.Touch(4711, GetTickCount(), inserted);
-            LootInteract::ResetPassState();
-            LootInteract::g_tracked.Touch(815, LootInteract::kKindChest, 0, GetTickCount());
-            LootInteract::g_handled.ClaimBody(816, 0, true, 1);
+            ResetPassState();
+            LootInteract::FindPlayer(5, PackIdentity(g_worldGeneration.load(), 5), GetTickCount());
+            Me().loose.Touch(4711, GetTickCount(), inserted);
+            Me().tracked.Touch(815, LootInteract::kKindChest, 0, GetTickCount());
+            LootInteract::g_handled.ClaimBody(816, 0, true, 1, kMe);
             LootInteract::g_handled.ClaimChest(815, 0, pos, false);
         };
         auto tablesEmpty = [&] {
-            return g_looseCache.LiveCount(GetTickCount()) == 0 && LootInteract::g_tracked.LiveCount(GetTickCount()) == 0 &&
+            return Me().loose.LiveCount(GetTickCount()) == 0 && Me().tracked.LiveCount(GetTickCount()) == 0 &&
                 LootInteract::g_handled.BodyCount() == 0 && LootInteract::g_handled.ChestCount() == 0;
         };
         auto tablesFull = [&] {
-            return g_looseCache.LiveCount(GetTickCount()) == 1 && LootInteract::g_tracked.LiveCount(GetTickCount()) == 1 &&
+            return Me().loose.LiveCount(GetTickCount()) == 1 && Me().tracked.LiveCount(GetTickCount()) == 1 &&
                 LootInteract::g_handled.BodyCount() == 1 && LootInteract::g_handled.ChestCount() == 1;
         };
         SetFrame(server, kRoleServer, 2000, 0x1000);
@@ -4006,7 +4230,7 @@ namespace
         SetFrame(server, kRoleServer, 900, 0x1000); // the address reused by a new world
         g_passOwner = 12345;                        // tables busy: vanilla, the tables wait
         LootMagnetWrapper(record, holdE);
-        CHECK(g_worldGeneration.load() == 2 && g_localIdentity.load() == 0 && RingHas(5) && !RingHas(9) && !tablesEmpty() && g_seen.extActive == 0,
+        CHECK(g_worldGeneration.load() == 2 && !IsMe(5) && RingHas(5) && !RingHas(9) && !tablesEmpty() && g_seen.extActive == 0,
             "lower tick: world 2, no identity, old players gone");
         g_passOwner = 0;
         g_localIdentity.store(PackIdentity(1, 5)); // a late worker store for the old world
@@ -4019,7 +4243,7 @@ namespace
         seed();
         SetFrame(server, kRoleServer, 5000, 0x9000); // another simulation, higher tick
         LootMagnetWrapper(record, holdE);
-        CHECK(g_worldGeneration.load() == 3 && g_localIdentity.load() == 0 && tablesEmpty() && g_worldConflictTick.load() == 0, "other simulation: world 3");
+        CHECK(g_worldGeneration.load() == 3 && !IsMe(5) && tablesEmpty() && g_worldConflictTick.load() == 0, "other simulation: world 3");
         CHECK(g_rightsSeen.load() == 0, "the rights of the old world are not logged for the new one");
         SetFrame(server, kRoleServer, 5001, 0x1000);
         LootMagnetWrapper(record, holdE);
@@ -4074,6 +4298,169 @@ namespace
         g_localIdentity.store(0);
         g_data = nullptr;
         g_trampoline = nullptr;
+    }
+
+    // What a test does inside the vanilla magnet of an extended call.
+    std::function<void()> g_inCall;
+    void InCallTrampoline(void*, std::uintptr_t)
+    {
+        CHECK(LootRuntime::g_data->extActive == 1, "an extended call");
+        g_inCall();
+    }
+
+    void TestHookC(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        static LootPatch::StubData data;
+        std::memset(&data, 0, sizeof(data));
+        g_data = &data;
+        g_offsets = plan.offsets;
+        SetLooseOffsets(); // the same as the plan's, see TestPlan
+        for (std::uint32_t off = 0; off + 8 <= sizeof(g_fakeRecord); off += 8)
+            std::memcpy(g_fakeRecord + off, &off, 4);
+        static FakeFrame frame;
+        static FakeCtx ctx{ &frame, 1 };
+        static std::int64_t pos[3] = {};
+        SetFrame(frame, kRoleServer, 1000, 0x1000);
+        UseFrameLayout(true);
+        void* ctxPtr = &ctx;
+        std::int64_t* posPtr = pos;
+        std::memcpy(g_fakeRecord, &ctxPtr, 8);
+        std::memcpy(g_fakeRecord + 0x28, &posPtr, 8);
+        SetInput(g_fakeRecord);
+        GameFns fns;
+        fns.playerId = &FakePlayerId;
+        fns.getComponent = &FakeGetComponent;
+        fns.hasComponent = &FakeHas;
+        SetGameFns(fns);
+        g_effective.store(kRowDropsBit);
+        g_dropsRadius.store(8.0f);
+        g_groundRadius.store(8.0f);
+        ResetHookState();
+        g_playerPosOffset = 0x28;
+        g_looseInstalled.store(1);
+        g_passEnabled.store(0);
+        g_uiOpen.store(0);
+        g_fakePlayer = 5;
+        g_trampoline = [](void*, std::uintptr_t) {};
+        LootMagnetWrapper(g_fakeRecord, 0); // world 1
+        g_trampoline = &InCallTrampoline;
+        g_localIdentity.store(kMe);
+        const auto inCall = [&](std::function<void()> what) {
+            g_inCall = std::move(what);
+            Me().lastExtTick = GetTickCount() - 1000; // no wait for the 10 Hz
+            LootMagnetWrapper(g_fakeRecord, 0);
+        };
+        for (int i = 0; i < 64; ++i)
+        {
+            std::memset(&g_fakeLoose[i], 0, sizeof(g_fakeLoose[i]));
+            g_fakeLoose[i].alo[0] = 0xFF; // marker: no ALO
+        }
+        // Entity 0..29: mined drops (ALO exclude 0); 30: Pick plant (exclude 1); 31: resting ground item.
+        for (int i = 0; i < 30; ++i)
+            g_fakeLoose[i].alo[0] = 0;
+        g_fakeLoose[30].alo[0] = 1;
+
+        // Other thread: no extension at all.
+        data.extThread = GetCurrentThreadId() + 1;
+        CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[0], 1000, 1.0f) == 0.0f, "ExtRangeA: other thread -> 0");
+        CHECK(LootNearDecision(1000) == 2, "NearDecision: other thread -> vanilla");
+
+        data.extThread = 0;
+        inCall([] {
+            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[30], 2030, 1.0f) == 0.0f, "Pick plant never extended");
+            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[31], 2031, 1.0f) == 0.0f, "ground item with only row 2 -> 0");
+        });
+
+        // Put down by a player or alive: never extended, whatever the rows say and however it moves.
+        // 40-43: moving, 44-47: resting, 48-51: with AreaLootOverride{0} (looks like a mined drop).
+        g_effective.store(kRowGroundBit | kRowDropsBit);
+        const std::uint32_t vanillaBefore = g_counters.clsVanillaOnly.load();
+        static const std::uint8_t otherGuid[16] = { 0x54, 0x00, 0x0B, 0x27 };
+        for (int i = 0; i < 12; ++i)
+        {
+            FakeLoose& e = g_fakeLoose[40 + i];
+            const int what = i % 4;      // 0 own Inventory (torch, stack), 1 living (fish), 2 bait, 3 a plain drop
+            e.velocity[0] = i < 4 ? 5.0f : 0.0f;
+            e.alo[0] = i >= 8 ? 0 : 0xFF;
+            e.guid = what == 2 ? LootTables::kThrownBaits[i % LootTables::kThrownBaitCount] : i == 7 ? nullptr : otherGuid;
+            e.hasInventory = what == 0;
+            e.hasActor = what == 1;
+            float range = -1.0f;
+            inCall([&] { range = LootExtRangeA(g_fakeRecord, &e, 4000u + i, 1.0f); });
+            CHECK(range == (what == 3 ? 8.0f : 0.0f), "entity %d (%s): range %g", 40 + i,
+                what == 0 ? "own Inventory" : what == 1 ? "living" : what == 2 ? "bait" : "plain", range);
+        }
+        CHECK(g_counters.clsVanillaOnly.load() - vanillaBefore == 9, "nine left to the game");
+        for (const auto& bait : LootTables::kThrownBaits)
+        {
+            g_fakeLoose[52].guid = bait;
+            g_fakeLoose[52].velocity[0] = 5.0f;
+            Me().loose.Clear();
+            inCall([] { CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[52], 4100, 1.0f) == 0.0f, "every bait template"); });
+        }
+        // A type that this world doesn't know: an item could have it, so nothing is extended. (Here it
+        // goes missing during the call; before it, the call isn't extended, see TestWrapper.) The
+        // record slots hold their own offset as accessor, so one test entity shows every case.
+        for (std::uint32_t offset : { 0x470u, 0x478u, 0x480u, 0x4E0u, 0x4E8u, 0x510u })
+        {
+            const std::uint64_t accessor = offset, missing = 0;
+            g_missingAccessors.store(0);
+            Me().loose.Clear();
+            inCall([&] {
+                std::memcpy(g_fakeRecord + offset, &missing, 8);
+                for (std::uint32_t i = 0; i < 12; ++i)
+                    CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[40 + i], 4200 + i, 1.0f) == 0.0f, "no accessor at +0x%X: item %u isn't extended",
+                        offset, i);
+            });
+            const std::uint32_t bit = offset == 0x470 ? kAccAreaLoot : offset == 0x478 ? kAccAreaLootOverride
+                : offset == 0x480 ? kAccTransform : offset == 0x4E0 ? kAccVelocity : offset == 0x4E8 ? kAccActor : kAccInventory;
+            CHECK(g_missingAccessors.load() == bit, "kept for the log (0x%X)", g_missingAccessors.load());
+            std::memcpy(g_fakeRecord + offset, &accessor, 8);
+            Me().loose.Clear();
+            inCall([] { CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[43], 4300, 1.0f) == 8.0f, "with the accessor, the plain drop is extended"); });
+        }
+        g_missingAccessors.store(0);
+        g_effective.store(kRowDropsBit);
+
+        // Only items within the extended radius count: the others take no candidate slot (the cap
+        // below still lets 24 through in the same call), no back-off and are not `found`.
+        Me().loose.Clear();
+        const std::uint32_t found = g_rowTotals[1].found.load(), capped = g_counters.capped.load();
+        inCall([&] {
+            for (int pass = 0; pass < 10; ++pass)
+                for (int i = 0; i < 30; ++i)
+                    CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[i], 3000u + i, i == 0 ? std::nanf("") : 8.01f) == 0.0f, "8.01 m (or NaN) with 8 m");
+            CHECK(g_rowTotals[1].found.load() == found && g_counters.capped.load() == capped && data.scratchId == 0 && data.scratchRange == 0.0f,
+                "out of reach: not found, not capped, no scratch entry");
+            const LooseCache::Entry* e = Me().loose.Find(3005, GetTickCount());
+            CHECK(e != nullptr && e->missed == 0 && e->extended == 0 && e->cls == kClassDrop, "out of reach: classified, no back-off");
+
+            // The 24-candidate cap (per magnet call).
+            int extended = 0;
+            for (int i = 0; i < 30; ++i)
+                extended += LootExtRangeA(g_fakeRecord, &g_fakeLoose[i], 1000 + i, 8.0f) > 0.0f ? 1 : 0;
+            CHECK(extended == static_cast<int>(kCandidateCap), "at most 24 extended candidates per call (%d)", extended);
+            CHECK(data.scratchId == 0 && data.scratchRange == 0.0f, "the items after the 24th don't keep the slot of the last one");
+            CHECK(g_rowTotals[1].found.load() - found == kCandidateCap, "in reach: found");
+        });
+        g_dropsRadius.store(2.0f);
+        inCall([&] {
+            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[1], 3001, 2.5f) == 0.0f && data.scratchId == 0,
+                "a radius below the vanilla range: beyond it only the game decides");
+        });
+        g_dropsRadius.store(8.0f);
+
+        inCall([&] {
+            CHECK(LootExtRangeA(g_fakeRecord, &g_fakeLoose[5], 5005, 8.0f) == 8.0f && data.scratchId == 5005, "in the slot");
+            CHECK(LootNearDecision(5005) == 1, "first take");
+            CHECK(LootNearDecision(5005) == 0, "repeat within 1500 ms skipped");
+            CHECK(LootNearDecision(5006) == 2, "id != scratch -> vanilla");
+        });
+        g_localIdentity.store(0);
+        g_trampoline = nullptr;
+        g_data = nullptr;
+        g_effective.store(0);
     }
 
     // ---- the collect gate (9.9): 60 Hz calls, 10 Hz extension, one item ----
@@ -4141,8 +4528,9 @@ namespace
         f.playerId = &FakePlayerId;
         f.getComponent = &FakeGetComponent;
         f.hasComponent = &FakeHas;
-        g_fns = f; // no rights function: unknown rights don't stop the loose items
+        SetGameFns(f); // no rights function: unknown rights don't stop the loose items
         SetLooseOffsets();
+        SetInput(record);
         g_data = &data;
         g_trampoline = &GateTrampoline;
         g_looseInstalled.store(1);
@@ -4259,6 +4647,7 @@ namespace
     {
         std::uint32_t target, acceptedId;
         std::uint32_t tick;
+        std::uint32_t now;
     };
 
     struct FakeWorld
@@ -4282,11 +4671,13 @@ namespace
         std::vector<std::uint32_t> queried;
         // What the mod sent so far, and what the player got.
         int accepts = 0, loots = 0, bypasses = 0, acceptsOf[8000] = {}, lootsOf[8000] = {};
-        std::vector<LootSeen> seen;
+        std::vector<LootSeen> seen, seenAccepts;
         std::map<std::uint32_t, std::uint32_t> bag; // item id -> count
         std::uint32_t bagRoom = 0xFFFFFFFF;         // how many single items still fit
         std::uint32_t now = 0, lastPass = 0, tick = 1000;
-        int passes = 0;
+        int passes = 0; // with the area queries
+        int ticks = 0;
+        std::vector<std::uint32_t> acceptTimes;
         int transformReads = 0;
     };
     FakeWorld g_world;
@@ -4424,6 +4815,7 @@ namespace
         if (g_world.failAccept)
             return nullptr;
         g_world.storage.emplace_back(std::size_t{ 0x18 }, static_cast<std::uint8_t>(0xCD));
+        g_world.acceptTimes.push_back(g_world.now);
         g_world.acceptEvents.push_back(g_world.storage.back().data());
         return g_world.storage.back().data();
     }
@@ -4500,6 +4892,7 @@ namespace
             REQUIRE(p == player && (target < 8000 || (target & kSceneBit) != 0), "accept event of the local player");
             ++g_world.accepts;
             ++g_world.acceptsOf[target % 8000];
+            g_world.seenAccepts.push_back(LootSeen{ target, offerId, g_world.tick, g_world.now });
             FakeEntity* e = EntityById(target);
             if (e == nullptr || !e->hasOffer || e->offer[0x2D] == 0 || g_world.ignoreAccepts)
                 continue;
@@ -4549,7 +4942,7 @@ namespace
             ++g_world.loots;
             ++g_world.lootsOf[target % 8000];
             g_world.bypasses += ev[0x78] != 0 ? 1 : 0;
-            g_world.seen.push_back(LootSeen{ target, acceptedId, g_world.tick });
+            g_world.seen.push_back(LootSeen{ target, acceptedId, g_world.tick, g_world.now });
             FakeEntity* e = EntityById(target);
             if (e == nullptr || !e->hasOffer)
                 continue;
@@ -4592,6 +4985,87 @@ namespace
     std::int64_t g_playerAt[3] = { 1000 * kMetre, 50 * kMetre, -300 * kMetre };
     constexpr std::uint32_t kPlayer = 7;
 
+    // One call of the magnet for our player, as the wrapper hands it to the pass.
+    LootCore::MagnetCall PassCall(std::uint32_t now, std::uint32_t tick, std::uint32_t player = kPlayer)
+    {
+        LootCore::MagnetCall call;
+        call.record = g_passRecord;
+        call.context = &g_world;
+        call.playerId = player;
+        call.world = LootRuntime::g_worldGeneration.load();
+        call.gameTick = tick;
+        call.nowMs = now;
+        std::memcpy(call.position, g_playerAt, sizeof(call.position));
+        return call;
+    }
+    std::uint64_t g_fakeClockUs = 0;
+    // One pass with the area queries. due: the one that the wrapper would run in this call.
+    void RunPass(std::uint32_t now, std::uint32_t tick, bool due = false)
+    {
+        const LootCore::MagnetCall call = PassCall(now, tick);
+        LootCore::PlayerPolicy policy;
+        g_localIdentity.store(PackIdentity(call.world, kPlayer));
+        if (LootIdentity::ClientPolicy(call, policy) != LootCore::kCollect)
+            return;
+        g_fakeClockUs = now * 1000ull;
+        LootInteract::g_clockUs = [] { return g_fakeClockUs; };
+        LootInteract::PlayerState& player = *LootInteract::FindPlayer(kPlayer, policy.sessionKey, now);
+        due ? LootInteract::RunPasses(call, policy, player) : LootInteract::InteractPass(call, policy, player);
+    }
+    void RunCheck(std::uint32_t now, std::uint32_t tick) { LootInteract::CheckResults(PassCall(now, tick), Me()); }
+
+    double DistanceTo(const FakeEntity& e)
+    {
+        double sum = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            const double d = static_cast<double>(e.transform[k] - g_playerAt[k]) / static_cast<double>(kMetre);
+            sum += d * d;
+        }
+        return std::sqrt(sum);
+    }
+
+    // The pass of version 1.0.0 instead of ours, for the simulation: bodies only, all within the radius.
+    CorpseRulesV1::Player* g_oldRules = nullptr;
+    void OldPass()
+    {
+        std::vector<CorpseRulesV1::Body> bodies;
+        const auto add = [&](FakeEntity* e) {
+            const double distance = DistanceTo(*e);
+            if (!(distance <= g_corpseRadius.load()) ||
+                std::any_of(bodies.begin(), bodies.end(), [e](const CorpseRulesV1::Body& b) { return b.id == e->id; }))
+                return;
+            CorpseRulesV1::Body body{ e->id, {} };
+            CorpseRulesV1::Observation& o = body.seen;
+            o.offerPresent = e->hasOffer;
+            o.active2D = e->offer[0x2D];
+            o.state2E = e->offer[0x2E];
+            std::memcpy(&o.owner, e->offer + 0x18, 4);
+            std::memcpy(&o.acceptedId, e->offer + 0x24, 4);
+            std::memcpy(&o.currentId, e->offer + 0x28, 4);
+            o.foreignOwner = o.owner != 0 && o.owner != kPlayer;
+            o.inventory = e->hasInventory;
+            o.pickupKnown = true;
+            o.pickupItem = e->hasPickup;
+            o.setupDone = e->hasSetup;
+            o.dead = !e->hasActor || e->dead;
+            bodies.push_back(body);
+        };
+        for (bool FakeEntity::*query : { &FakeEntity::inInventory, &FakeEntity::inDol, &FakeEntity::inDead })
+            for (FakeEntity* e : g_world.entities)
+                if (e->*query)
+                    add(e);
+        for (const CorpseRulesV1::Event& event : g_oldRules->Pass(g_world.now, bodies))
+        {
+            g_world.storage.emplace_back(std::size_t{ 0x80 }, std::uint8_t{ 0 });
+            std::uint8_t* ev = g_world.storage.back().data();
+            const std::uint32_t words[3] = { kPlayer, event.body, event.offerId };
+            std::memcpy(ev + 8, words, sizeof(words));
+            ev[0x14] = 1;
+            (event.type == CorpseRulesV1::kActAccept ? g_world.acceptEvents : g_world.lootEvents).push_back(ev);
+        }
+    }
+
     // One server tick of 1/60 s, in the game's order: loot events, rolls, our pass, accepts.
     void GameTick()
     {
@@ -4600,6 +5074,7 @@ namespace
             std::printf("FAIL tests: the fake game hangs (%d accepts, %d loot events)\n", g_world.accepts, g_world.loots);
             std::exit(1);
         }
+        ++g_world.ticks;
         g_world.now += g_world.tick % 3 == 0 ? 16 : 17;
         for (std::size_t i = 0; i < g_world.entities.size();)
         {
@@ -4617,18 +5092,26 @@ namespace
         }
         ProcessLoots(kPlayer);
         ProcessRolls();
-        if (g_world.now - g_world.lastPass >= LootInteract::kPassIntervalMs)
+        const bool area = g_world.now - g_world.lastPass >= LootInteract::kPassIntervalMs;
+        if (area)
         {
             g_world.lastPass = g_world.now;
             ++g_world.passes;
+        }
+        {
             const std::size_t before = g_world.acceptEvents.size() + g_world.lootEvents.size();
-            if (LootRuntime::g_uiOpen.load() == 0) // the wrapper's own check
-                LootInteract::InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, g_world.tick);
+            if (g_oldRules != nullptr)
+            {
+                if (area)
+                    OldPass();
+            }
+            else if (g_uiOpen.load() == 0) // the wrapper's own check
+                RunPass(g_world.now, g_world.tick, true);
             REQUIRE(g_world.acceptEvents.size() + g_world.lootEvents.size() - before <= LootInteract::kEventsPerPass,
                 "at most 2 events per pass");
         }
-        if (LootRuntime::g_uiOpen.load() == 0)
-            LootInteract::CheckResults(g_passRecord, &g_world, g_world.now, g_world.tick);
+        if (g_uiOpen.load() == 0 && g_oldRules == nullptr)
+            RunCheck(g_world.now, g_world.tick);
         ProcessAccepts(kPlayer);
     }
 
@@ -4643,7 +5126,7 @@ namespace
 
     void StartWorld(std::vector<FakeEntity*> entities)
     {
-        LootInteract::ResetPassState();
+        ResetPassState();
         const std::uint32_t now = g_world.now + 100000;
         g_world = FakeWorld{};
         g_world.now = now;
@@ -4777,9 +5260,10 @@ namespace
         f.eventAlloc = &FakeEventAlloc;
         f.knowledge = &FakeKnowledge;
         f.actorState = &FakeActorState;
-        g_fns = f;
+        SetGameFns(f);
         g_passChecks = PassChecks{ true, true, true, true };
         g_frame.worldTracking = true;
+        g_worldGeneration.store(1);
         g_plantsAllowed.store(1);
         g_groundRadius.store(8.0f);
         g_corpseRadius.store(6.0f);
@@ -4852,8 +5336,8 @@ namespace
         CHECK(std::find(g_world.queried.begin(), g_world.queried.end(), kHashInventorySetup) == g_world.queried.end(), "never InventorySetup");
         {
             const auto lockQueries = std::count(g_world.queried.begin(), g_world.queried.end(), LootPlan::kHashRandomLootLock);
-            CHECK(lockQueries > 0 && lockQueries <= 12 && g_world.queries == 3 * g_world.passes + lockQueries,
-                "the lock query only runs around an event (%d in %d passes)", static_cast<int>(lockQueries), g_world.passes);
+            CHECK(lockQueries > 0 && lockQueries <= 90 && g_world.queries == 3 * g_world.passes + lockQueries,
+                "the lock query only runs between the accept and the loot event (%d in 300 s, %d passes)", static_cast<int>(lockQueries), g_world.passes);
         }
 
         // Accept events carry time, player, target, offer id; a plant is accepted in the first pass.
@@ -4862,7 +5346,7 @@ namespace
         SetOffer(plant, 60, 1, 0);
         StartWorld({ &plant });
         g_effective.store(kRowGroundBit);
-        InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 1);
+        RunPass(g_world.now, 1);
         CHECK(g_world.acceptEvents.size() == 1, "plant accept emitted");
         if (g_world.acceptEvents.size() == 1)
         {
@@ -4898,17 +5382,17 @@ namespace
             g_effective.store(kRowCorpsesBit);
             g_corpseDelayMs.store(0);
             for (int i = 0; i < 50; ++i)
-                InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now += 200, 5000);
+                RunPass(g_world.now += 200, 5000);
             CHECK(g_world.queries == 3 && g_world.acceptEvents.empty(), "50 calls in one game tick: one pass, no event");
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 5001);
+            RunPass(g_world.now, 5001);
             CHECK(g_world.acceptEvents.empty(), "two ticks, two queries each: not enough");
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 5002);
+            RunPass(g_world.now, 5002);
             CHECK(g_world.acceptEvents.size() == 1, "accept in the third tick");
             g_frame.worldTracking = false;
             const int queries = g_world.queries;
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 0);
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 0);
-            CHECK(g_world.queries == queries + 6, "without a game tick every call is a pass");
+            RunPass(g_world.now, 0);
+            RunPass(g_world.now, 0);
+            CHECK(g_world.queries == queries + 8, "without a game tick every call is a pass, here with the question for the lock");
             g_frame.worldTracking = true;
             g_corpseDelayMs.store(1000);
         }
@@ -4941,7 +5425,7 @@ namespace
             const int checks = g_checks;
             const std::uint64_t start = QpcNow();
             for (std::uint32_t i = 0; i < 2000; ++i)
-                InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now += 100, 900000 + i);
+                RunPass(g_world.now += 100, 900000 + i);
             std::printf("pass cost with 30 handled bodies (fake game calls included): %.1f us\n",
                 static_cast<double>(QpcNow() - start) * 1e6 / static_cast<double>(frequency.QuadPart) / 2000);
             // The same with 30 chests of which none is handled, and a record full of others of their
@@ -4964,7 +5448,7 @@ namespace
                 const int checksNow = g_checks;
                 const std::uint64_t begin = QpcNow();
                 for (std::uint32_t i = 0; i < 2000; ++i)
-                    InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now += 100, 900000 + i);
+                    RunPass(g_world.now += 100, 900000 + i);
                 std::printf("pass cost with 30 other chests nearby and %d in the record: %.1f us\n", others,
                     static_cast<double>(QpcNow() - begin) * 1e6 / static_cast<double>(frequency.QuadPart) / 2000);
                 g_checks = checksNow;
@@ -5103,6 +5587,32 @@ namespace
                     delay, ticks);
             }
         }
+        // The rights are gone for a moment, before or while the extra delay runs: it neither ends early nor starts again.
+        g_corpseDelayMs.store(3000);
+        for (int gone : { 0, 30, 90, 150 })
+            for (int back : { 3, 20, 400 })
+            {
+                e = Creature(kCreatureName, 307, 2);
+                e.setupTicks = 60;
+                StartWorld({ &e });
+                const std::uint32_t begin = g_world.tick;
+                while (g_world.accepts == 0 && g_world.tick - begin < 1000)
+                {
+                    const int t = static_cast<int>(g_world.tick - begin);
+                    g_rights.value = t >= gone && t < gone + back ? 0 : 0x3F;
+                    GameTick();
+                }
+                g_rights.value = 0x3F;
+                // The first ready look with the rights starts the delay; then 3 looks in a row, too.
+                const int ready = gone < 60 && gone + back > 60 ? gone + back : 60;
+                const int due = (std::max)(ready + 3000 * 3 / 50, gone < 240 && gone + back > 240 ? gone + back : 0);
+                const int accept = static_cast<int>(g_world.tick - begin);
+                CHECK(accept >= due - 2 && accept <= due + 5, "rights gone at tick %d for %d: accept in tick %d, want %d", gone, back, accept, due);
+                Play(2000);
+                const std::vector<AttemptLine> lines = TakeLines();
+                CHECK(lines.size() == 1 && lines[0].info.at[kAtAccept] - lines[0].info.at[kAtReady] >= 3000 && lines[0].info.at[kAtAccept] < 20000,
+                    "rights gone at tick %d for %d: the times in the line are in order", gone, back);
+            }
         g_corpseDelayMs.store(1000);
 
         // A component changes between the accept and the loot event.
@@ -5300,13 +5810,21 @@ namespace
                 e.transform[0] -= 100 * kMetre;
                 Play(40000);
             }
+            if (how == 7) // nothing had happened to it, it was only given up: the next visit tries again
+            {
+                CHECK(g_world.accepts == 2 && g_world.loots == 1 && Bag(411) == 5, "given up, then looted once (%d accepts, %d loot events)",
+                    g_world.accepts, g_world.loots);
+                CHECK(TakeLines().size() == 3, "one line per visit that ended");
+                continue;
+            }
             CHECK(g_world.accepts == (how == 5 ? 0 : 1) && g_world.loots == 0 && Bag(411) == 0,
                 "left to the player, case %d: %d accepts, %d loot events", how, g_world.accepts, g_world.loots);
             const std::size_t lines = TakeLines().size();
             CHECK(lines == (how >= 3 && how <= 5 ? 1u : 2u), "case %d: no lines after the end (%d)", how, static_cast<int>(lines));
         }
 
-        // At most 3 accepts for one body over all visits.
+        // Accepts that are never confirmed: at most 3 in a row, over short visits too. Then only another
+        // visit brings more. They are always 3 s apart, and in the end there is one loot event.
         for (std::uint32_t stay : { 250u, 3500u, 7000u })
         {
             e = Creature(kCreatureName, 311, 2);
@@ -5321,17 +5839,24 @@ namespace
                 Play(12000);
                 e.transform[0] -= 100 * kMetre;
             }
-            CHECK(g_world.accepts == (stay == 250 ? 1 : 3), "visits of %u ms: %d accepts", stay, g_world.accepts);
+            CHECK(g_world.accepts <= (stay == 250 ? 1 : 6 * (static_cast<int>(stay) / 3000 + 1)), "visits of %u ms: %d accepts", stay, g_world.accepts);
             Play(40000);
+            const int given = g_world.accepts;
+            Play(60000);
+            CHECK(g_world.accepts == given, "nothing more while he stays");
             const auto lines = TakeLines();
             CHECK(!lines.empty() && lines.back().info.end == kEndNotAccepted && lines.back().accepts == 3 && lines.back().loots == 0,
                 "visits of %u ms: the last line counts the accepts of all visits", stay);
+            for (const AttemptLine& line : lines)
+                CHECK(line.accepts <= 3 && line.loots == 0, "never more than 3 in one attempt (%u)", line.accepts);
+            for (std::size_t i = 1; i < g_world.acceptTimes.size(); ++i)
+                CHECK(g_world.acceptTimes[i] - g_world.acceptTimes[i - 1] >= kCorpseAcceptGapMs, "3 s between two accepts");
             g_world.ignoreAccepts = false;
             e.transform[0] += 100 * kMetre;
             Play(12000);
             e.transform[0] -= 100 * kMetre;
             Play(40000);
-            expect("declined 3 times", 3, 0);
+            expect("declined, then another visit", given + 1, 1);
         }
         // Declined once, accepted after coming back.
         e = Creature(kCreatureName, 311, 2);
@@ -5441,7 +5966,7 @@ namespace
         StartWorld({});
         g_recordsFull.store(0);
         for (int i = 0; i < HandledRecord::kBodies; ++i)
-            CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1) == kClaimOk, "fill");
+            CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1, kMe) == kClaimOk, "fill");
         g_world.lookupAll = true;
         g_world.entities = { &f };
         Play(20000);
@@ -5466,7 +5991,7 @@ namespace
             StartWorld({ &e });
             g_world.lookupAll = true;
             for (std::uint32_t i = 0; i < 50; ++i)
-                CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1) == kClaimOk, "fill");
+                CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1, kMe) == kClaimOk, "fill");
             Play(5000u + static_cast<std::uint32_t>(wait) * 100);
             const std::uint32_t found = g_rowTotals[2].found.load();
             f = Container("LootContainer_Enemy_Fogger_Ranger", 315, 2);
@@ -5487,7 +6012,7 @@ namespace
             for (int i = 0; i < 100; ++i)
             {
                 g_world.now += 100;
-                InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, ++g_world.tick);
+                RunPass(g_world.now, ++g_world.tick);
                 ProcessLoots(kPlayer);
                 ProcessRolls();
                 ProcessAccepts(kPlayer);
@@ -5519,6 +6044,344 @@ namespace
     }
 
     // Build 27054636 (9.11): two pickup components, missing accessors, rights and locks.
+    // How the traces of the simulation went, in ms.
+    struct TraceResult
+    {
+        std::vector<std::uint32_t> accept, loot; // since the body was ready and in reach, only counting time in reach
+        int bodies = 0, missed = 0, twice = 0;
+        static std::uint32_t At(std::vector<std::uint32_t> v, double part)
+        {
+            if (v.empty())
+                return 0;
+            std::sort(v.begin(), v.end());
+            return v[static_cast<std::size_t>(std::ceil(part * static_cast<double>(v.size() - 1)))];
+        }
+    };
+
+    // The same traces with the rules of 1.0.0 and with the current ones.
+    void TestCorpseTraces()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0); // extra_corpse_delay_s, default
+        static FakeEntity bodies[30];
+        const auto place = [](int i, double metres) { bodies[i].transform[0] = g_playerAt[0] + static_cast<std::int64_t>(metres * static_cast<double>(kMetre)); };
+
+        enum Trace { kFresh, kOld, kTen, kThirty, kBlocked, kReturning, kLostConfirmation, kRunPast, kTraces };
+        static const char* const names[kTraces] = { "fresh kill", "old corpse", "10 at once", "30 at once", "1 blocked, 5 free", "leaves and returns",
+            "confirmation lost", "run past 10" };
+        std::printf("corpse simulation (ms in reach; median/p95/max)\n  %-20s %-7s %-18s %-18s %5s %6s\n", "trace", "rules", "to accept",
+            "to loot event", "n", "failed");
+        for (int trace = 0; trace < kTraces; ++trace)
+        {
+            TraceResult results[3]; // 1.0.0, now, now with fast_second_phase
+            for (int rules = 0; rules < 3; ++rules)
+            {
+                TraceResult& result = results[rules];
+                g_fastSecondPhase.store(rules == 2 ? 1u : 0u);
+                const int count = trace == kThirty ? 30 : trace == kTen || trace == kRunPast ? 10 : trace == kBlocked ? 6 : 1;
+                for (int run = 0; run < 36; ++run)
+                {
+                    const bool creature = trace == kFresh || run % 2 != 0;
+                    std::vector<FakeEntity*> entities;
+                    std::vector<double> at;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        bodies[i] = creature ? Creature(kCreatureName, 500 + i, 100) : Container(kCorpseName, 500 + i, 100);
+                        if (trace != kFresh && creature) // it has been lying there for a while
+                        {
+                            bodies[i].setupTicks = 0;
+                            bodies[i].hasInventory = bodies[i].hasSetup = true;
+                            bodies[i].setup[0x53] = 1;
+                            FillDefaults(bodies[i]);
+                        }
+                        bodies[i].hasPickup = trace == kBlocked && i == 0; // never ready, and the nearest
+                        at.push_back(trace == kRunPast ? 8.0 + 1.5 * i : 1.0 + 4.5 * ((i * 7) % count) / count);
+                        entities.push_back(&bodies[i]);
+                    }
+                    StartWorld(entities);
+                    CorpseRulesV1::Player old(kPlayer);
+                    g_oldRules = rules == 0 ? &old : nullptr;
+                    for (int i = 0; i < 20 + run; ++i) // any place in the time between two passes
+                        GameTick();
+                    std::vector<std::uint32_t> inReach(count, 0), acceptAt(count, 0), lootAt(count, 0);
+                    std::vector<int> removed(count, 0);
+                    const std::uint32_t start = g_world.now;
+                    for (std::uint32_t last = start; last - start < 60000;)
+                    {
+                        const std::uint32_t ms = g_world.now - start;
+                        g_world.ignoreAccepts = trace == kLostConfirmation && g_world.accepts == 0;
+                        for (int i = 0; i < count; ++i)
+                        {
+                            // Away for 2 s after 200 ms, or passed at 6 m/s.
+                            const double metres = trace == kReturning && ms >= 200 && ms < 2200 ? 100.0
+                                : trace == kRunPast ? std::abs(at[i] - ms * 0.006) : at[i];
+                            place(i, metres);
+                        }
+                        const std::size_t accepts = g_world.seenAccepts.size(), loots = g_world.seen.size();
+                        GameTick();
+                        for (int i = 0; i < count; ++i)
+                            if (bodies[i].hasSetup && DistanceTo(bodies[i]) <= g_corpseRadius.load())
+                                inReach[i] += g_world.now - last;
+                        for (std::size_t k = accepts; k < g_world.seenAccepts.size(); ++k)
+                            if (std::uint32_t& t = acceptAt[g_world.seenAccepts[k].target - 500]; t == 0)
+                                t = inReach[g_world.seenAccepts[k].target - 500];
+                        for (std::size_t k = loots; k < g_world.seen.size(); ++k)
+                            if (std::uint32_t& t = lootAt[g_world.seen[k].target - 500]; t == 0)
+                                t = inReach[g_world.seen[k].target - 500];
+                        last = g_world.now;
+                    }
+                    g_oldRules = nullptr;
+                    for (int i = trace == kBlocked ? 1 : 0; i < count; ++i)
+                    {
+                        const std::uint32_t id = 500 + i;
+                        ++result.bodies;
+                        const int loots = g_world.lootsOf[id];
+                        result.twice += loots > 1 || Bag(100 + id) > 5 || Bag(50000 + id) > 1 ? 1 : 0;
+                        result.missed += loots == 0 || Bag(100 + id) != 5 ? 1 : 0;
+                        if (acceptAt[i] != 0)
+                            result.accept.push_back(acceptAt[i]);
+                        if (lootAt[i] != 0)
+                            result.loot.push_back(lootAt[i]);
+                    }
+                    if (trace == kBlocked)
+                        CHECK(g_world.acceptsOf[500] == 0 && g_world.lootsOf[500] == 0, "the blocked one gets no event");
+                }
+                char accept[32], loot[32];
+                std::snprintf(accept, sizeof(accept), "%u/%u/%u", TraceResult::At(result.accept, 0.5), TraceResult::At(result.accept, 0.95),
+                    TraceResult::At(result.accept, 1));
+                std::snprintf(loot, sizeof(loot), "%u/%u/%u", TraceResult::At(result.loot, 0.5), TraceResult::At(result.loot, 0.95),
+                    TraceResult::At(result.loot, 1));
+                std::printf("  %-20s %-7s %-18s %-18s %5d %6d\n", names[trace], rules == 0 ? "1.0.0" : rules == 1 ? "2.0.0" : "+fast", accept, loot,
+                    result.bodies, result.missed);
+                CHECK(result.twice == 0, "%s, rules %d: no body gives twice", names[trace], rules);
+            }
+            const TraceResult &old = results[0], &now = results[1], &fast = results[2];
+            CHECK(now.missed <= old.missed && fast.missed <= now.missed && (trace == kRunPast || now.missed == 0), "%s: %d, %d, %d bodies missed",
+                names[trace], old.missed, now.missed, fast.missed);
+            for (double part : { 0.5, 0.95, 1.0 })
+                CHECK(TraceResult::At(now.accept, part) < TraceResult::At(old.accept, part) &&
+                        (trace == kRunPast || TraceResult::At(now.loot, part) < TraceResult::At(old.loot, part)) &&
+                        TraceResult::At(fast.loot, part) <= TraceResult::At(now.loot, part), "%s: faster than 1.0.0 (%.2f)", names[trace], part);
+            if (trace == kOld)
+                CHECK(TraceResult::At(now.accept, 1) <= 150 && TraceResult::At(old.accept, 0) >= 1000,
+                    "an old corpse is accepted within 150 ms, at least 1,000 before");
+        }
+        g_fastSecondPhase.store(0);
+        g_corpseDelayMs.store(1000);
+    }
+
+    // The exclusion list for corpses, creatures, chests and plants (CONTRACTS.md 9).
+    void TestSourceFilter()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0);
+        LootRuntime::g_seen = &NoteSeenBy;
+        static FakeEntity e;
+        static LootFilter::ItemFilter list;
+        // 0 corpse, 1 creature, 2 chest with a roll, 3 chest without one
+        const auto fresh = [&](int kind, std::uint32_t listed) {
+            e = kind == 1 ? Creature(kCreatureName, 700, 2) : Container(kind == 0 ? kCorpseName : kind == 2 ? kRandomChestName : kFixedChestName, 700, 2);
+            e.random = kind != 3; // an enemy's container rolls, too
+            StartWorld({ &e });
+            g_effective.store(kRowGroundBit | kRowCorpsesBit | kRowChestsBit);
+            list = ListOf(listed);
+            g_itemList = &list;
+        };
+        const auto untouched = [&](bool rolled) {
+            return g_world.bag.empty() && g_world.loots == 0 && e.slots[0].count == 5 && (!rolled || e.slots[1].count == 1) && EntityById(700) != nullptr;
+        };
+        static constexpr std::uint32_t kDefaultItem = 800, kRolledItem = 50700, kOther = 4711;
+        for (int kind = 0; kind < 4; ++kind)
+        {
+            const bool rolls = kind != 3;
+            // A listed item that is there from the start: not even an accept, so nothing is rolled.
+            fresh(kind, kDefaultItem);
+            const std::uint32_t skipped = g_skippedSources.load();
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false) && e.rolls == 0 && g_skippedSources.load() == skipped + 1, "kind %d, known item: left alone", kind);
+            std::vector<AttemptLine> lines = TakeLines();
+            CHECK(lines.size() == 1 && lines[0].info.end == kEndExcluded, "kind %d: one line, excluded", kind);
+            list = LootFilter::ItemFilter{};
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d: a list that changes later opens nothing again", kind);
+            // It comes with the roll: the accept is out, the loot event is not.
+            if (rolls)
+            {
+                fresh(kind, kRolledItem);
+                Play(20000);
+                CHECK(g_world.accepts == 1 && untouched(true) && e.rolls == 1, "kind %d, rolled item: everything stays in it", kind);
+                e.transform[0] += 100 * kMetre;
+                Play(12000);
+                e.transform[0] -= 100 * kMetre;
+                list = LootFilter::ItemFilter{};
+                Play(20000);
+                CHECK(g_world.accepts == 1 && untouched(true), "kind %d: not on the next visit either", kind);
+                // The roll can't be proven: nobody knows what is in it.
+                fresh(kind, kOther);
+                e.rollFails = true;
+                Play(20000);
+                lines = TakeLines();
+                CHECK(g_world.accepts == 1 && untouched(false) && lines.size() == 1 && lines[0].info.end == kEndNotRolled, "kind %d, no proof of the roll: left", kind);
+                // The list gets its first item in the middle of the pass that sends the loot event.
+                static int asked;
+                fresh(kind, kOther);
+                e.rollFails = true;
+                LootIdentity::g_filter.store([] { return asked++ == 0 ? &g_emptyList : &list; });
+                for (int tick = 0; tick < 300; ++tick)
+                {
+                    asked = 0;
+                    GameTick();
+                }
+                LootIdentity::g_filter.store([] { return g_itemList; });
+                CHECK(g_world.accepts == 1 && untouched(false), "kind %d, first item on the list during the pass: no loot event without the proof", kind);
+                TakeLines();
+            }
+            // Something else is on the list.
+            fresh(kind, kOther);
+            Play(20000);
+            CHECK(g_world.accepts == 1 && g_world.loots == 1 && Bag(kDefaultItem) == 5 && Bag(kRolledItem) == (rolls ? 1u : 0u), "kind %d, another item: everything", kind);
+            // On the list since a moment, between the accept and the loot event.
+            fresh(kind, kOther);
+            while (g_world.accepts == 0)
+                GameTick();
+            list = ListOf(kDefaultItem);
+            Play(20000);
+            CHECK(g_world.accepts == 1 && untouched(rolls), "kind %d, listed after the accept: no loot event", kind);
+            // Slots that can't be read could hold a listed item. With an empty list that doesn't matter.
+            for (int items = 0; items < 2; ++items)
+            {
+                fresh(kind, kOther);
+                if (items == 0)
+                    list = LootFilter::ItemFilter{};
+                g_passChecks.slots = false;
+                Play(20000);
+                g_passChecks.slots = true;
+                CHECK(items == 0 ? g_world.loots == 1 && Bag(kDefaultItem) == 5 : g_world.accepts == 0 && untouched(false),
+                    "kind %d, unreadable slots, %d items on the list", kind, items);
+            }
+            // Paused: nothing now, everything when the list is usable again.
+            fresh(kind, kOther);
+            list.state = LootFilter::kPaused;
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d, list paused: nothing", kind);
+            list = ListOf(kOther);
+            Play(20000);
+            CHECK(g_world.loots == 1 && Bag(kDefaultItem) == 5, "kind %d, usable again: collected", kind);
+            // A menu is open: no event at all.
+            fresh(kind, kOther);
+            g_uiOpen.store(1);
+            Play(5000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d, menu open", kind);
+            g_uiOpen.store(0);
+            // Seen items get to the menu, also while the list is still empty.
+            fresh(kind, kOther);
+            list = LootFilter::ItemFilter{};
+            g_seenBy.clear();
+            Play(20000);
+            CHECK(std::any_of(g_seenBy.begin(), g_seenBy.end(), [](const auto& s) { return s.item == kDefaultItem && s.verdict == LootFilter::kAllow; }),
+                "kind %d: seen, with an empty list", kind);
+        }
+        // Plants have no slots: the generated table says what they can give.
+        std::size_t known = 0;
+        for (std::size_t i = 0; i < LootTables::kTemplateCount; ++i)
+        {
+            const LootTables::TemplateEntry& t = LootTables::kTemplates[i];
+            const std::uint32_t* items = PlantItems(static_cast<std::uint16_t>(i));
+            CHECK(items == nullptr || (t.kind == LootTables::kKindPlant && (t.flags & LootTables::kFlagCrop) == 0 && items[0] != 0), "%s: only wild plants", t.name);
+            known += items != nullptr ? 1 : 0;
+        }
+        CHECK(known == 247 && LootTables::kPlantItemsCount == 247 && PlantItems(0xFFFF) == nullptr, "the two bones pickups have more than one source of items");
+        constexpr std::uint32_t kFibre = 0x3D29ABCA; // what the cattails give
+        for (std::uint32_t listed : { 0u, kFibre, kOther })
+        {
+            e = Entity(kPlantName, 700, 2);
+            e.inDol = e.destroyOnLoot = true;
+            StartWorld({ &e });
+            list = listed != 0 ? ListOf(listed) : LootFilter::ItemFilter{};
+            Play(5000);
+            CHECK(g_world.accepts == (listed == kFibre ? 0 : 1) && g_world.loots == g_world.accepts, "plant, 0x%X on the list: %d accepts", listed, g_world.accepts);
+        }
+        const LootTables::TemplateEntry& bones = *std::find_if(std::begin(LootTables::kTemplates), std::end(LootTables::kTemplates),
+            [](const LootTables::TemplateEntry& t) { return std::strcmp(t.name, "LootPickup_Material_Skeleton_Weakling_Bones") == 0; });
+        CHECK(PlantItems(static_cast<std::uint16_t>(&bones - LootTables::kTemplates)) == nullptr, "not in the table");
+        g_itemList = &g_emptyList;
+        LootRuntime::g_seen = nullptr;
+        g_seenBy.clear();
+        g_corpseDelayMs.store(1000);
+        g_world.entities.clear();
+    }
+
+    // Something else happens to the body in any of the first 60 game ticks. Never a second loot event.
+    void TestNoSecondLoot()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0);
+        static FakeEntity e;
+        enum Case { kOwnE, kOtherPlayer, kReusedId, kNewWorld, kCases };
+        for (std::uint32_t fast = 0; fast < 2; ++fast)
+            for (int what = 0; what < kCases; ++what)
+                for (int creature = 0; creature < 2; ++creature)
+                    for (int at = 0; at < 60; ++at)
+                    {
+                        g_fastSecondPhase.store(fast);
+                        e = creature != 0 ? Creature(kCreatureName, 600, 2) : Container(kCorpseName, 600, 2);
+                        StartWorld({ &e });
+                        g_worldGeneration.store(1);
+                        for (int i = 0; i < at; ++i)
+                            GameTick();
+                        const int accepts = g_world.accepts, loots = g_world.loots;
+                        const std::uint32_t bag = Bag(700);
+                        // Everything that the game has already been sent gets there first.
+                        const bool pending = !g_world.lootEvents.empty();
+                        std::uint32_t current = 0;
+                        std::memcpy(&current, e.offer + 0x28, 4);
+                        if (what == kOwnE || what == kOtherPlayer) // the key: accept, and that player takes it all
+                        {
+                            const std::uint32_t player = what == kOwnE ? kPlayer : 9u, next = current + 1;
+                            if (what == kOtherPlayer)
+                                g_ring.Record(player, g_world.now, g_playerAt);
+                            std::memcpy(e.offer + 0x18, &player, 4);
+                            std::memcpy(e.offer + 0x24, &current, 4);
+                            std::memcpy(e.offer + 0x28, &next, 4);
+                        }
+                        else if (what == kReusedId) // gone, and the id belongs to something else
+                            e = creature != 0 ? Container(kCorpseName, 600, 2) : Creature(kCreatureName, 600, 2);
+                        else
+                        {
+                            g_worldGeneration.store(2);
+                            g_world.lootEvents.clear(); // the old world takes them along
+                            e = creature != 0 ? Creature(kCreatureName, 600, 2) : Container(kCorpseName, 600, 2);
+                        }
+                        Play(40000);
+                        const int after = g_world.loots - loots;
+                        if (what == kOwnE || what == kOtherPlayer)
+                        {
+                            CHECK(g_world.loots <= 1 && Bag(700) <= 5, "case %d at tick %d: %d loot events", what, at, g_world.loots);
+                            if (accepts != 0 && loots == 0 && !pending)
+                                CHECK(after == 0, "case %d at tick %d: the accept is not ours any more, no loot event", what, at);
+                            if (what == kOtherPlayer)
+                                CHECK(g_world.accepts == accepts, "tick %d: no accept while another player has it open", at);
+                        }
+                        else
+                            CHECK(after <= (pending && what == kReusedId ? 2 : 1) && g_world.accepts - accepts <= 1 && Bag(700) - bag <= 5 &&
+                                    (after == 0 || g_world.accepts > accepts || pending),
+                                "case %d at tick %d: %d accepts, %d loot events for the new one", what, at, g_world.accepts - accepts, after);
+                    }
+        g_worldGeneration.store(1);
+        g_fastSecondPhase.store(0);
+        g_corpseDelayMs.store(1000);
+        g_ring.Clear();
+    }
+
     void TestPassRules()
     {
         using namespace LootRuntime;
@@ -5637,16 +6500,16 @@ namespace
             SetRightsRecord(g_passRecord, rights == -2 ? nullptr : g_rightsInfos);
             g_fns.rights = rights == -1 ? nullptr : &FakeRights;
             g_rights.value = rights >= 0 ? static_cast<std::uint8_t>(rights) : 0xFF;
-            const std::uint32_t blocked = g_counters.rightsBlocked.load(), clock = g_passClock.load();
+            const std::uint32_t blocked = g_counters.rightsBlocked.load(), clock = Me().PassClock();
             const std::uint32_t hits = g_counters.corpseHit.load();
             const int reads = g_rights.reads;
             Play(40000);
             expect("rights", enough ? 6 : 0, enough ? 6 : 0);
-            CHECK(g_rightsSeen.load() == (rights < 0 ? kRightsUnknown : kRightsKnown | rights) && g_rights.reads - reads <= g_world.passes,
-                "rights %d: read at most once per pass, seen 0x%X", rights, g_rightsSeen.load());
+            CHECK(g_rightsSeen.load() == (rights < 0 ? kRightsUnknown : kRightsKnown | rights) && g_rights.reads - reads <= g_world.ticks,
+                "rights %d: read at most once per game tick, seen 0x%X", rights, g_rightsSeen.load());
             if (!enough)
             {
-                CHECK(g_world.queries == 3 * g_world.passes && g_passClock.load() - clock >= 39000 && g_handled.BodyCount() == 0 &&
+                CHECK(g_world.queries == 3 * g_world.passes && Me().PassClock() - clock >= 39000 && g_handled.BodyCount() == 0 &&
                         g_handled.ChestCount() == 0 && g_counters.corpseHit.load() > hits && TakeLines().empty(),
                     "rights %d: the passes go on, nothing is recorded or used up", rights);
                 CHECK(g_counters.rightsBlocked.load() - blocked >= static_cast<std::uint32_t>(g_world.passes) - 2 &&
@@ -5675,8 +6538,9 @@ namespace
                 g_rights.value = 0x0E;
                 while (accepted != 0 && g_world.accepts == 0)
                     GameTick();
+                // Bodies are looked at in every game tick, chests in the passes with the queries.
                 for (const std::uint32_t end = g_world.now + 10000; g_world.now < end; GameTick())
-                    g_rights.value = g_world.passes % 3 == 2 ? 0 : 0x0E;
+                    g_rights.value = (kind < 4 ? g_world.ticks : g_world.passes) % 3 == 2 ? 0 : 0x0E;
                 expect("no rights in every third pass", accepted, 0);
             }
 
@@ -5705,7 +6569,9 @@ namespace
                     Play(12000);
                     all[kind].transform[0] -= 100 * kMetre;
                     Play(40000);
-                    CHECK(g_world.accepts == 1 && g_world.loots <= 1 && g_world.lootsOf[all[kind].id % 8000] == g_world.loots,
+                    // Given up without the rights: the next visit tries again, and then it gets its one loot event.
+                    const bool again = ms > 30000 && kind >= 1 && kind <= 3;
+                    CHECK(g_world.accepts == (again ? 2 : 1) && g_world.loots == 1 && g_world.lootsOf[all[kind].id % 8000] == g_world.loots,
                         "kind %d, %u ms, next visit: %d accepts, %d loot events", kind, ms, g_world.accepts, g_world.loots);
                 }
 
@@ -6095,7 +6961,7 @@ namespace
                 const bool ends = kind == 0 && away >= 10000;
                 e = kind == 2 ? Creature(kCreatureName, SceneId(7, 1, 40), 2) : corpse(kind == 0 ? SceneId(7, 1, 33) : 33u);
                 StartWorld({ &e });
-                Play(300);
+                GameTick(); // seen, not accepted yet
                 Pause(away);
                 while (g_world.accepts == 0)
                     GameTick();
@@ -6137,7 +7003,7 @@ namespace
         e = corpse(SceneId(7, 1, 33));
         StartWorld({ &e });
         for (int i = 0; i < 4000; ++i)
-            CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1) == kClaimOk, "fill");
+            CHECK(g_handled.ClaimBody(100000u + i, 0, true, 1, kMe) == kClaimOk, "fill");
         g_world.lookupAll = true; // with another template for its id, too
         while (g_world.accepts == 0)
             GameTick();
@@ -6246,7 +7112,7 @@ namespace
         g_recordsFull.store(0);
         const auto tmpl = static_cast<std::uint16_t>(FindTemplate(e.guid) - LootTables::kTemplates);
         for (int i = 0; i < HandledRecord::kBodies; ++i)
-            CHECK(g_handled.ClaimBody(SceneId(7, 0, i), tmpl, (i & 1) != 0, 1) == kClaimOk, "fill");
+            CHECK(g_handled.ClaimBody(SceneId(7, 0, i), tmpl, (i & 1) != 0, 1, kMe) == kClaimOk, "fill");
         Play(20000);
         expect("full", 0, 0);
         CHECK(g_recordsFull.load() == 1u && g_handled.BodyCount() == HandledRecord::kBodies, "the worker is told, and nothing is dropped");
@@ -6608,10 +7474,10 @@ namespace
             StartWorld({ &e, &plant });
             g_effective.store(0xF);
             g_world.faultOnHash = LootPlan::kHashRandomLootLock;
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 1);
+            RunPass(g_world.now, 1);
             CHECK(g_world.acceptEvents.empty() && g_world.queries == 2 && g_lockQueryOff.load() == 1, "nothing more in this pass (%d queries)",
                 g_world.queries);
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now + 100, 2);
+            RunPass(g_world.now + 100, 2);
             CHECK(g_world.acceptEvents.size() == 1 && g_world.queries == 5 && g_passLatchedOff.load() == 0, "the next one goes on");
             g_lockQueryOff.store(0);
             g_effective.store(kRowChestsBit);
@@ -7205,7 +8071,7 @@ namespace
         g_effective.store(kRowCorpsesBit);
         g_passEnabled.store(1);
         const std::uint32_t faults = g_passFaults.load();
-        InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 1);
+        RunPass(g_world.now, 1);
         CHECK(g_passEnabled.load() == 0 && g_passFaults.load() == faults + 1 && g_world.cleanups == 1, "fault -> pass off, list released");
         CHECK(g_passLatchedOff.load() == 1 && g_lockQueryOff.load() == 0, "R2-3: a pass fault latches the pass off");
         // So does one in hasComponent, for a body or a chest. No event comes from it.
@@ -7217,7 +8083,7 @@ namespace
             g_effective.store(kRowCorpsesBit | kRowChestsBit);
             g_passLatchedOff.store(0);
             const std::uint32_t before = g_passFaults.load();
-            InteractPass(g_passRecord, &g_world, kPlayer, g_playerAt, g_world.now, 1);
+            RunPass(g_world.now, 1);
             CHECK(g_passFaults.load() == before + 1 && g_passLatchedOff.load() == 1 && g_world.acceptEvents.empty() && g_world.queries == 1 &&
                     g_world.cleanups == 1 && g_rightsOff.load() == 0,
                 "%s: hasComponent faults", name);
@@ -7415,15 +8281,14 @@ namespace
         ring.Record(17, 2000 + kRingFreshEvictMs + 1, a);
         CHECK(ring.evictions.load() == 1 && !ring.Overflowed(2000 + kRingFreshEvictMs + 1), "evicting a player unseen for > 10 s is no overflow");
 
-        // F1: host drop attribution.
+        // Mined drops with other players around: only their distance to the item counts.
         {
-            const std::int64_t local[3] = { 0, 0, 0 };
-            const std::int64_t others[2][3] = { { 6 * M, 0, 0 }, { -20 * M, 0, 0 } };
-            const std::int64_t nearGuest[3] = { 5 * M, 0, 0 }, nearHost[3] = { 2 * M, 0, 0 }, middle[3] = { 3 * M, 0, 0 };
-            CHECK(!DropNearestToLocal(nearGuest, local, others, 2), "drop nearer to the guest: left to the guest");
-            CHECK(DropNearestToLocal(nearHost, local, others, 2), "drop nearer to the host: extended");
-            CHECK(!DropNearestToLocal(middle, local, others, 2), "tie goes to the other player");
-            CHECK(DropNearestToLocal(nearGuest, local, others, 0), "solo: no other players");
+            const std::int64_t others[2][3] = { { 16 * M, 0, 0 }, { -40 * M, 0, 0 } };
+            const std::int64_t near_[3] = { M, 0, 0 }, limit[3] = { 0, 0, 0 }, beyond[3] = { M - 1, 0, 0 }, second[3] = { -30 * M, 5 * M, 0 };
+            CHECK(OtherPlayerNear(near_, others, 2), "15 m from the other player: left to the game");
+            CHECK(!OtherPlayerNear(limit, others, 2) && !OtherPlayerNear(beyond, others, 2), "farther than 15 m from both: extended");
+            CHECK(OtherPlayerNear(second, others, 2) && !OtherPlayerNear(second, others, 1), "each of them counts");
+            CHECK(!OtherPlayerNear(near_, others, 0), "solo: no other players");
         }
     }
 
@@ -8027,9 +8892,18 @@ namespace
             l.info.seen = kSeenOffer | kSeenInventory | kSeenPickupKnown | kSeenDead | kSeenLockOk;
             l.info.lock = kLockYes;
             l.info.end = kEndLootSent;
-            char text[700];
-            const std::string want = std::string("chest ") + kRandomChestName +
-                " id=1234 world=2 pos=1000.5/0.0/-300.0 via=inventory | end=loot_sent accepts=1 loots=1 | offer sent=5 accepted=5 now=6 "
+            l.info.player = 1;
+            l.info.firstReady = 1;
+            l.info.at[kAtReady] = 1;
+            l.info.at[kAtAccept] = 49;
+            l.info.at[kAtConfirm] = 65;
+            l.info.at[kAtRoll] = 113;
+            l.info.at[kAtLoot] = 565;
+            l.info.queueMs = 33;
+            char text[1000];
+            const std::string want = std::string("attempt kind=chest tmpl=") + kRandomChestName +
+                " id=0x000004D2 player=1 enter=0 ready=0 accept=48 confirm=64 roll=112 loot=564 result=2564 first_ready=1 queue=33 budget=0 "
+                "slots=2/1 end=looted_partly | world=2 pos=1000.5/0.0/-300.0 via=inventory | end=loot_sent accepts=1 loots=1 | offer sent=5 accepted=5 now=6 "
                 "2D=1 2E=0 present=1 | inventory=1 pickup_known=1 pickup_item=0 setup=0 dead=1 unlocked=1 random_loot_lock=yes | bypass=0 "
                 "ticks=100/131/138 | result=some_moved ms=2000 slots=12,0,0,0,0,0,0,3 -> 0,0,0,0,0,0,0,1";
             CHECK(want == FormatAttempt(l, text, sizeof(text)), "'%s'", text);
@@ -8043,17 +8917,80 @@ namespace
                 l.tmpl = i;
                 FormatAttempt(l, text, sizeof(text));
                 const std::string out = text;
-                if (out.find(LootTables::kTemplates[i].name) == std::string::npos || out.size() > 690 || out.find(" -> 4294967295,") == std::string::npos)
+                if (out.find(LootTables::kTemplates[i].name) == std::string::npos || out.size() > 990 || out.find(" -> 4294967295,") == std::string::npos)
                     CHECK(false, "line for %s: %zu bytes", LootTables::kTemplates[i].name, out.size());
             }
             l.tmpl = 0xFFFF;
             l.kind = l.result = l.info.source = l.info.lock = l.info.end = 0xFF;
             FormatAttempt(l, text, sizeof(text));
-            CHECK(std::strncmp(text, "corpse ? id=4294967295", 22) == 0, "unknown values are safe");
+            CHECK(std::strncmp(text, "attempt kind=corpse tmpl=? id=0xFFFFFFFF", 40) == 0, "unknown values are safe");
+            // What the end of the line says, for each result of a loot event and for the others.
+            const char* const ends[kResCount] = { "loot_sent", "looted", "looted", "looted_partly", "not_taken", "loot_sent", "loot_sent", "loot_sent" };
+            l = AttemptLine{};
+            l.kind = kKindCreature;
+            const auto endOf = [&] {
+                const std::string out = FormatAttempt(l, text, sizeof(text));
+                const std::size_t at = out.find(" slots=-/- end=") + 15;
+                return out.substr(at, out.find(' ', at) - at);
+            };
+            for (int r = 0; r < kResCount; ++r)
+            {
+                l.result = static_cast<std::uint8_t>(r);
+                l.info.end = kEndLootSent;
+                CHECK(endOf() == ends[r], "result %d: '%s'", r, text);
+            }
+            l.result = kResNone;
+            for (int r : { kEndTimeout, kEndNotAccepted, kEndExcluded, kEndNotRolled })
+            {
+                l.info.end = static_cast<std::uint8_t>(r);
+                CHECK(endOf() == (r == kEndExcluded ? "excluded" : r == kEndNotRolled ? "no_random_loot_lock" : "gave_up"), "end %d: '%s'", r, text);
+            }
+            CHECK(std::strstr(text, "enter=0 ready=- accept=- confirm=- roll=- loot=- result=- first_ready=0") != nullptr, "unknown times");
         }
     }
 
     // ---- settings, toggles, rows (1.2, 1.4) ----
+
+    // The settings page of the launcher (packaging/esl.settings.json) offers the defaults and limits of the mod.
+    void TestSettingsPage()
+    {
+        using namespace LootSettings;
+        std::ifstream file("packaging/esl.settings.json", std::ios::binary);
+        const std::string page((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        CHECK(!page.empty(), "packaging/esl.settings.json: run the test from the repository root");
+        const auto textOf = [](const Values& v) {
+            char text[4096];
+            return std::string(text, Serialize(v, text, sizeof(text)));
+        };
+        const std::string defaults = textOf(Values{});
+        const auto part = [](const std::string& block, const char* name) {
+            std::smatch m;
+            return std::regex_search(block, m, std::regex("\"" + std::string(name) + "\": \"?([\\w.]+)")) ? m[1].str() : std::string();
+        };
+        std::size_t offered = 0;
+        for (std::size_t at = page.find("\"file\""), next; at != std::string::npos; at = next)
+        {
+            next = page.find("\"file\"", at + 1);
+            const std::string block = page.substr(at, next - at), name = part(block, "key"), number = part(block, "default");
+            if (part(block, "file") != "loot_settings.json")
+                continue;
+            ++offered;
+            const std::string key = "\"" + name + "\": ";
+            CHECK(defaults.find(key + number) != std::string::npos, "%s: default %s", name.c_str(), number.c_str());
+            CHECK(part(block, "min").empty() == (number.find('.') == std::string::npos), "%s: numbers have limits", name.c_str());
+            for (const char* side : { "min", "max" })
+            {
+                const std::string limit = part(block, side);
+                if (limit.empty())
+                    continue;
+                Values v;
+                const std::string beyond = "{ " + key + std::to_string(std::stod(limit) + (side[1] == 'i' ? -1 : 1)) + " }";
+                CHECK(!Parse(beyond.c_str(), beyond.size(), v).malformed && textOf(v).find(key + limit) != std::string::npos, "%s: %s %s", name.c_str(),
+                    side, limit.c_str());
+            }
+        }
+        CHECK(offered == 15, "every key but version and corpse_delay_s, which only 1.0.0 uses (%zu)", offered);
+    }
 
     void TestSettings()
     {
@@ -8068,13 +9005,29 @@ namespace
         Values back;
         back.SetEnabledMask(0);
         ParseResult r = Parse(text, n, back);
-        CHECK(!r.malformed && back == defaults && r.unknownKeys == 0 && r.knownKeys == 12, "round trip (known %d)", r.knownKeys);
+        CHECK(!r.malformed && back == defaults && r.unknownKeys == 0 && r.knownKeys == 17, "round trip (known %d)", r.knownKeys);
 
         Values v;
-        const char* edited = "{ \"ground_pickables\": true, \"corpse_radius_m\": 40, \"chest_radius_m\": 0.5, \"corpse_delay_s\": 2.25,"
-                             " \"future_key\": [1], \"debug_logging\": true }";
-        r = Parse(edited, std::strlen(edited), v);
-        CHECK(r.malformed, "nested array is not a flat settings file");
+        // A key of a later version may have any value. It is skipped, and a save keeps it.
+        for (const char* value : { "[1]", "{}", "[]", "[ ]", "{ \"a\": [1, 2.5e1, { \"b\": null }], \"mined_drops\": true }", "[\"]\", \"}\", \"a\\\"]\"]",
+                 "[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]" })
+        {
+            const std::string nested = std::string("{ \"mined_drops\": false, \"future_key\": ") + value + ", \"enemy_corpses\": false }";
+            Values off;
+            r = Parse(nested.c_str(), nested.size(), off);
+            CHECK(!r.malformed && r.unknownKeys == 1 && r.knownKeys == 2 && off.EnabledMask() == 0, "future_key %s: the rest counts (rows 0x%X)", value,
+                off.EnabledMask());
+            off.rows[3] = true;
+            const std::string merged = Merge(nested.data(), nested.size(), off);
+            Values again;
+            r = Parse(merged.data(), merged.size(), again);
+            CHECK(merged.find(std::string("\"future_key\": ") + value + ",") != std::string::npos && !r.malformed && again == off, "kept:\n%s", merged.c_str());
+        }
+        // One of ours with such a value: ignored, as with any wrong type.
+        const char* wrong = "{ \"mined_drops\": [false], \"debug_logging\": true }";
+        r = Parse(wrong, std::strlen(wrong), v);
+        CHECK(!r.malformed && v.rows[1] && v.debug && r.noteCount == 1, "mined_drops has the wrong type");
+        v = Values{};
         const char* edited2 = "{ \"ground_pickables\": true, \"corpse_radius_m\": 40, \"chest_radius_m\": 0.5, \"corpse_delay_s\": 2.25,"
                               " \"future_key\": \"x\", \"debug_logging\": true, \"mined_drops\": 3 }";
         r = Parse(edited2, std::strlen(edited2), v);
@@ -8087,7 +9040,9 @@ namespace
         CHECK(clampNote && r.noteCount == 3, "clamp notes (%zu)", r.noteCount);
 
         Values keep = v;
-        const char* bad[] = { "", "{", "{ \"a\": }", "{ \"ground_pickables\": true, }", "[1,2]", "{ \"x\": tru }", "{} junk" };
+        const char* bad[] = { "", "{", "{ \"a\": }", "{ \"ground_pickables\": true, }", "[1,2]", "{ \"x\": tru }", "{} junk",
+            "{ \"x\": [1 }", "{ \"x\": [1,] }", "{ \"x\": {1:2} }", "{ \"x\": { \"a\" 1 } }", "{ \"x\": { \"a\": 1, } }", "{ \"x\": [", "{ \"x\": {\"a\":",
+            "{ \"x\": [\"a] }", "{ \"x\": [[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]] }" };
         for (const char* b : bad)
         {
             Values w = keep;
@@ -8121,6 +9076,123 @@ namespace
         Values loaded;
         CHECK(file.Load(loaded, r) && !r.malformed && loaded == saved, "load what was saved");
         DeleteFileW(path);
+    }
+
+    std::string ReadText(const wchar_t* path)
+    {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    void WriteText(const wchar_t* path, const std::string& text)
+    {
+        std::ofstream(path, std::ios::binary) << text;
+    }
+
+    // 1.0.0 may read the file again after a way back, and nobody's own keys get lost.
+    void TestSettingsVersions()
+    {
+        using namespace LootSettings;
+        const auto same = [](const LootSettingsV1::Values& old, const Values& v) {
+            return old.EnabledMask() == v.EnabledMask() && old.version == v.version && old.groundRadius == v.groundRadius &&
+                old.dropsRadius == v.dropsRadius && old.corpseRadius == v.corpseRadius && old.chestRadius == v.chestRadius &&
+                old.corpseDelay == v.corpseDelay && old.hidePrompt == v.hidePrompt && old.debug == v.debug;
+        };
+        // What 1.0.0 reads, starting from values that are all wrong.
+        const auto readOld = [](const std::string& text, LootSettingsV1::ParseResult& result) {
+            LootSettingsV1::Values old;
+            old.SetEnabledMask(~old.EnabledMask());
+            old.groundRadius = old.dropsRadius = old.corpseRadius = old.chestRadius = 3.25f;
+            old.corpseDelay = 4.75f;
+            old.hidePrompt = !old.hidePrompt;
+            old.debug = !old.debug;
+            result = LootSettingsV1::Parse(text.data(), text.size(), old);
+            return old;
+        };
+        char text[1024];
+        LootSettingsV1::ParseResult oldResult;
+        for (std::uint32_t mask = 0; mask < 16; ++mask)
+        {
+            Values v;
+            v.SetEnabledMask(mask);
+            v.groundRadius = 2.0f + mask * 0.5f;
+            v.dropsRadius = 15.0f - mask * 0.5f;
+            v.corpseRadius = 2.0f + mask * 0.25f;
+            v.chestRadius = 8.0f - mask * 0.25f;
+            v.corpseDelay = mask * 0.25f;
+            v.extraCorpseDelay = 5.0f - mask * 0.25f;
+            v.hidePrompt = (mask & 1) != 0;
+            v.debug = (mask & 2) != 0;
+            v.filterGamePickup = (mask & 4) != 0;
+            v.shelfRays = (mask & 8) != 0;
+            const std::size_t n = Serialize(v, text, sizeof(text));
+            const LootSettingsV1::Values old = readOld(std::string(text, n), oldResult);
+            CHECK(!oldResult.malformed && oldResult.knownKeys == 12 && oldResult.unknownKeys == 5 && oldResult.noteCount == 0 && same(old, v),
+                "1.0.0 reads the file of 2.0.0 (rows 0x%X)", mask);
+            Values back;
+            const ParseResult r = Parse(text, n, back);
+            CHECK(!r.malformed && back == v, "and so do we (rows 0x%X)", mask);
+        }
+
+        // The wait for corpses of a 1.0.0 file: its default of 1 s was no wish.
+        const struct { const char* text; float extra; } waits[] = { { "{}", 0.0f }, { "{ \"corpse_delay_s\": 1.0 }", 0.0f },
+            { "{ \"corpse_delay_s\": 0.5 }", 0.0f }, { "{ \"corpse_delay_s\": 2.5 }", 2.5f },
+            { "{ \"corpse_delay_s\": 2.5, \"extra_corpse_delay_s\": 0.5 }", 0.5f }, { "{ \"extra_corpse_delay_s\": 9 }", 5.0f } };
+        for (const auto& wait : waits)
+        {
+            Values v;
+            Parse(wait.text, std::strlen(wait.text), v);
+            CHECK(v.extraCorpseDelay == wait.extra, "%s: extra wait %g", wait.text, v.extraCorpseDelay);
+        }
+
+        wchar_t temp[MAX_PATH] = {}, path[MAX_PATH] = {}, bad[MAX_PATH] = {}, tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, temp);
+        swprintf_s(path, L"%sloot_core_test_versions_%lu.json", temp, GetCurrentProcessId());
+        swprintf_s(bad, L"%s.bad", path);
+        swprintf_s(tmp, L"%s.tmp", path);
+        DeleteFileW(path);
+        DeleteFileW(bad);
+        SettingsFile file;
+        file.SetPath(path);
+        // A file with keys of somebody else, its own order and spacing, and without the new keys.
+        const std::string before = "\xEF\xBB\xBF{\r\n\t\"note\" : \"a } \\\" b\",\r\n  \"mined_drops\":true, \"corpse_delay_s\": 3,\r\n  \"x_level\": -1.5e3,"
+            "\r\n  \"world_chests\" :false,\"nothing\": null\r\n}\r\n";
+        WriteText(path, before);
+        Values v;
+        ParseResult r;
+        CHECK(file.Load(v, r) && !r.malformed && r.unknownKeys == 3 && v.extraCorpseDelay == 3.0f, "the user's file");
+        v.rows[3] = true;
+        v.rows[1] = false;
+        CHECK(file.Save(v) && !file.ChangedOnDisk() && !std::ifstream(tmp) && !std::ifstream(bad), "a toggle is saved");
+        const std::string after = ReadText(path);
+        const std::string start = "{\r\n\t\"note\" : \"a } \\\" b\",\r\n  \"mined_drops\":false, \"corpse_delay_s\": 3.0,\r\n  \"x_level\": -1.5e3,"
+            "\r\n  \"world_chests\" :true,\"nothing\": null,\n  \"version\": 1,";
+        CHECK(after.compare(0, start.size(), start) == 0 && after.compare(after.size() - 5, 5, "\r\n}\r\n") == 0,
+            "unknown keys, order and spacing stay:\n%s", after.c_str());
+        Values again;
+        CHECK(file.Load(again, r) && !r.malformed && again == v && r.unknownKeys == 3 && r.knownKeys == 17 && r.noteCount == 0,
+            "everything is there, the new keys too");
+        CHECK(same(readOld(after, oldResult), v) && !oldResult.malformed, "1.0.0 reads the merged file");
+        CHECK(file.Save(v) && ReadText(path) == after, "a second save changes nothing");
+        // Edge cases of the merge.
+        CHECK(Merge("{}", 2, v).size() > 100 && Merge("{ } x", 5, v).empty() && Merge("", 0, v).empty() && Merge("{ \"a\": [1 }", 11, v).empty(),
+            "an empty object is filled, a malformed one is not touched");
+        const std::string filled = Merge("{}", 2, v);
+        CHECK(!(Parse(filled.data(), filled.size(), again)).malformed && again == v, "from an empty object:\n%s", filled.c_str());
+
+        // A damaged file: copied once, then replaced.
+        const std::string damaged = "{ \"mined_drops\": true, \"mine\": 7";
+        WriteText(path, damaged);
+        CHECK(file.Save(v) && ReadText(bad) == damaged && file.Load(again, r) && !r.malformed && again == v, "a damaged file is kept as .bad");
+        WriteText(path, "other damage");
+        CHECK(file.Save(v) && ReadText(bad) == damaged, "the first copy stays");
+        // No way to write: the old file stays.
+        SetFileAttributesW(path, FILE_ATTRIBUTE_READONLY);
+        const std::string kept = ReadText(path);
+        v.rows[0] = !v.rows[0];
+        CHECK(!file.Save(v) && ReadText(path) == kept && !std::ifstream(tmp), "a failed save leaves the old file and no .tmp");
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(path);
+        DeleteFileW(bad);
     }
 
     void TestToggles()
@@ -8183,6 +9255,10 @@ namespace
         s = ComputeRows(in);
         CHECK(s.available == 0 && s.reasons == 0x6666, "not identified wins over waiting");
         in.localUnidentified = false;
+        in.listPaused = true;
+        s = ComputeRows(in);
+        CHECK(s.available == 0 && s.reasons == 0x9999 && EditableMask(s.reasons) == 0xF, "no usable list: nothing runs, every choice can still change");
+        in.listPaused = false;
         in.waiting = false;
         in.lockOk = false;
         in.client = true;
@@ -8197,6 +9273,10 @@ namespace
         in.looseOk = false;
         s = ComputeRows(in);
         CHECK(s.available == 0xD && EmbervaleLoot::RowReason(s.reasons, 1) == EmbervaleLoot::kReasonSiteFailed, "loose failed: row 2 off, row 1 plants only");
+        in.inputOk = false;
+        s = ComputeRows(in);
+        CHECK(s.available == 0xC && s.reasons == 0x0022, "key not readable, so the list doesn't hold for the game's own pickup: row 1 says it");
+        in.inputOk = true;
         in.passOk = false;
         s = ComputeRows(in);
         CHECK(s.available == 0 && EmbervaleLoot::RowReason(s.reasons, 0) == EmbervaleLoot::kReasonSiteFailed, "loose + pass failed");
@@ -8222,12 +9302,12 @@ namespace
         s = ComputeRows(in);
         CHECK(s.available == 0 && EmbervaleLoot::RowReason(s.reasons, 2) == EmbervaleLoot::kReasonStarting, "mod deactivated -> no row available");
 
-        // G4: every reason, the same rule in both DLLs. The saved choice changes; effective never
+        // G4: every reason, the same rule as in the menu. The saved choice changes; effective never
         // does (enabled & available).
         const struct { LONG reason; bool edit; } rules[] = { { EmbervaleLoot::kReasonOk, true }, { EmbervaleLoot::kReasonClient, true },
             { EmbervaleLoot::kReasonSiteFailed, false }, { EmbervaleLoot::kReasonConflict, false }, { EmbervaleLoot::kReasonStarting, true },
             { EmbervaleLoot::kReasonUnsafe, false }, { EmbervaleLoot::kReasonNoLocalPlayer, true }, { EmbervaleLoot::kReasonWaiting, true },
-            { EmbervaleLoot::kReasonRestart, true } };
+            { EmbervaleLoot::kReasonRestart, true }, { EmbervaleLoot::kReasonListPaused, true } };
         static_assert(sizeof(rules) / sizeof(rules[0]) == EmbervaleLoot::kReasonLast + 1, "every reason is listed");
         for (const auto& rule : rules)
         {
@@ -8240,13 +9320,14 @@ namespace
             CHECK(t.enabled == (rule.edit ? 0x9u : 0x6u) && t.ignored == (rule.edit ? 0u : 0xFu) && t.anyAck && ack[3] == 1,
                 "reason %ld: presses are %s, always acked", rule.reason, rule.edit ? "saved" : "ignored");
         }
-        CHECK(!EmbervaleLoot::ReasonAllowsEdit(static_cast<EmbervaleLoot::Reason>(EmbervaleLoot::kReasonLast + 1)), "an unknown reason locks");
+        // Until 1.0.0 an unknown reason locked a row, because the two DLLs could be of different
+        // versions. Now both sides are in one DLL, and menu_state.h locks only the hard failures.
+        for (LONG reason = 0; reason < 16; ++reason)
+            CHECK(EmbervaleLoot::ReasonAllowsEdit(static_cast<EmbervaleLoot::Reason>(reason)) == ((EditableMask(reason) & 1u) != 0),
+                "reason %ld: the menu and the engine agree", reason);
 
         // F-ack-before-enabled: one publish writes masks and acks, then bumps stateSeq once.
-        struct alignas(64) Block { EmbervaleLoot::LootShared s; };
-        static Block block;
-        std::memset(&block, 0, sizeof(block));
-        EmbervaleLoot::LootShared& sh = block.s;
+        EmbervaleLoot::MenuState sh{};
         sh.ackedRequests[2] = 4;
         PublishedState ps;
         ps.enabled = 0x2;
@@ -8255,21 +9336,20 @@ namespace
         ps.reasons = 0;
         ps.mode = EmbervaleLoot::kModeSolo;
         const LONG acks[4] = { 1, 0, 4, 0 };
-        CHECK(PublishState(&sh, ps, acks) && sh.stateSeq == 1 && sh.enabledMask == 0x2 && sh.ackedRequests[0] == 1 &&
+        CHECK(PublishState(sh, ps, acks) && sh.stateSeq == 1 && sh.enabledMask == 0x2 && sh.ackedRequests[0] == 1 &&
                 sh.availableMask == 0xF && sh.mode == EmbervaleLoot::kModeSolo,
             "publish: masks and acks, stateSeq +1");
-        CHECK(!PublishState(&sh, ps, acks) && sh.stateSeq == 1, "unchanged publish: stateSeq kept");
+        CHECK(!PublishState(sh, ps, acks) && sh.stateSeq == 1, "unchanged publish: stateSeq kept");
         ps.enabled = 0x3;
-        CHECK(PublishState(&sh, ps, nullptr) && sh.stateSeq == 2 && sh.ackedRequests[0] == 1, "no acks: ack counters untouched");
-        CHECK(!PublishState(nullptr, ps, acks), "no block: nothing");
+        CHECK(PublishState(sh, ps, nullptr) && sh.stateSeq == 2 && sh.ackedRequests[0] == 1, "no acks: ack counters untouched");
 
         // R2-2: arming only before the first world of the process (the freeze makes the write safe).
-        CHECK(ArmGateFor(true, false, 999999) == kArmNow, "minimap, no world seen yet: arm");
-        CHECK(ArmGateFor(true, true, 1000) == kArmWaitWorld, "minimap reported a player: wait, even at startup");
-        CHECK(ArmGateFor(false, false, kBlindArmWindowMs - 1) == kArmNow, "no minimap: startup window -> arm");
-        CHECK(ArmGateFor(false, false, kBlindArmWindowMs) == kArmWaitNoSource, "no minimap, late (hot load / reload): wait");
+        CHECK(ArmGateFor(true, false, 999999) == kArmNow, "the identity site is silent: no world, arm");
+        CHECK(ArmGateFor(true, true, 1000) == kArmWaitWorld, "our player was seen: wait, even at startup");
+        CHECK(ArmGateFor(false, false, kBlindArmWindowMs - 1) == kArmNow, "no proof: startup window -> arm");
+        CHECK(ArmGateFor(false, false, kBlindArmWindowMs) == kArmWaitNoSource, "no proof, late (hot load / reload): wait");
         CHECK(ArmGateFor(false, true, 0) == kArmWaitWorld, "a world seen earlier (stale position, loading screen): wait");
-        CHECK(ArmGateFor(true, true, 999999) == kArmWaitWorld, "loading screen (heartbeat fresh, position stale, world seen): wait");
+        CHECK(ArmGateFor(true, true, 999999) == kArmWaitWorld, "loading screen (no match for a while, world seen): wait");
     }
 
     // ---- ThreadFreeze (docs/loot-menu.md 9.8) ----
@@ -8442,9 +9522,10 @@ namespace
         f.hasComponent = &FakeHas;
         f.query = &FakeQuery;
         f.listCleanup = &FakeCleanup;
-        g_fns = f;
+        SetGameFns(f);
         SetLooseOffsets();
         g_data = &data;
+        SetInput(g_dropRecord);
         g_trampoline = &FakeTrampolineDrops;
         g_playerPosOffset = 0x28;
         g_looseInstalled.store(1);
@@ -8482,14 +9563,22 @@ namespace
 
         // The guest stands on the drops: all yielded, none extended, each read once (cap not reached).
         for (FakeDrop& d : g_drops)
-            d.transform[0] = 40 * M;
-        g_looseCache.Clear();
+            d.transform[0] = 26 * M; // 14 m from the guest
+        Me().loose.Clear();
         Sleep(120);
         g_transformReads = 0;
         g_dropsExtended = 0;
         g_ring.Record(6, GetTickCount(), guest);
         LootMagnetWrapper(g_dropRecord, 1);
-        CHECK(g_dropsExtended == 0 && g_transformReads == 30, "drops nearer to the guest are left to the guest");
+        CHECK(g_dropsExtended == 0 && g_transformReads == 30, "drops within 15 m of the guest are left to the game");
+        CHECK(g_drops[0].transform[0] == 26 * M && [] {
+            LooseTry t;
+            int lines = 0;
+            for (; g_looseRing.Pop(t); ++lines)
+                if (t.reason != kReasonOtherPlayer || t.outcome != kStoppedUnknown)
+                    return false;
+            return lines == 30;
+        }(), "one line each: other_player_near");
 
         // Out of reach: no position read, no attribution, not counted as left to the guest.
         Sleep(120);
@@ -8521,6 +9610,7 @@ namespace
         bool inBase, fits, hasLive, hasTemplate;
         LootRuntime::PickupItemData live, fromTemplate;
         int fault;                               // which of our own reads faults, see below
+        float openAt[2];                         // blocked, but not for a ray with these two heights
     };
     static_assert(offsetof(GateItem, guid) == LootRuntime::kEntityGuidOffset, "guid pointer at +0x28");
     enum GateFault : int { kFaultNone, kFaultLive, kFaultLiveData, kFaultStatic, kFaultStaticData, kFaultAreaLoot, kFaultGuid };
@@ -8532,6 +9622,8 @@ namespace
         bool extended;
         GateCause cause;
         std::uint32_t scratchId, stage; // after hook A
+        float rays[2];                  // the heights the game's sight ray would use
+        bool pulled;                    // hook N: too far to take, so the game pulls it to the player
     };
     struct GateGame
     {
@@ -8540,6 +9632,8 @@ namespace
         std::vector<GateStep> steps;       // of the last magnet call
         std::function<void(GateItem&)> between; // after hook A, for each item that got past it
         int itemReads = 0;                 // of the live component
+        bool gate = false;                 // the magnet's second argument, for items of its own reach
+        int room = -1;                     // of the bag, as it was before the call; -1 = GateItem::fits decides
         int calls = 0, extendedCalls = 0;
     };
     GateGame g_gates;
@@ -8612,7 +9706,10 @@ namespace
             return kCauseRange;
         if (g_gates.between)
             g_gates.between(item);
-        if (item.blocked && !item.areaLoot)
+        step.rays[0] = rig.data->rayPlayer;
+        step.rays[1] = rig.data->rayItem;
+        const bool open = item.openAt[0] != 0.0f && item.openAt[0] == step.rays[0] && item.openAt[1] == step.rays[1];
+        if (item.blocked && !open && !item.areaLoot)
             return kCauseSight;
         if (!item.hasLive)
             return kCauseData;
@@ -8625,26 +9722,40 @@ namespace
         run(&c);
         if (c.exitCode == kExitSkip)
             return kCauseRange;
-        if (c.exitCode != kExitAfterGate)
-            return kCauseLeft; // the collect gate is closed here
+        if (c.exitCode != kExitAfterGate && !g_gates.gate)
+            return kCauseLeft; // the collect gate is closed
         const LootRuntime::PickupItemData& data = item.live.itemId != 0 ? item.live : item.fromTemplate;
         if (data.itemId == 0 || data.amount == 0 || !item.fits)
+            return kCauseCanTake;
+        const std::uint32_t rest = g_gates.room < 0 || data.amount <= g_gates.room ? 0 : data.amount - g_gates.room;
+        if (RunCanTake(rig, reinterpret_cast<std::uint64_t>(rig.code + LootPatch::kCodeStubPartial), rest,
+                static_cast<std::uint16_t>(data.amount), c))
             return kCauseCanTake;
         prepare(LootPatch::kCodeStubN);
         SetXmm(c, 12, 0.5f);
         run(&c);
+        step.pulled = c.exitCode == kExitPull;
         return c.exitCode == kExitTake ? kCauseTaken : kCauseLeft;
     }
 
-    void GateMagnet(void* record, std::uintptr_t)
+    void* GateLookup(void*, std::uint32_t id)
+    {
+        for (GateItem* item : g_gates.items)
+            if (item->id == id)
+                return item;
+        return nullptr;
+    }
+
+    void GateMagnet(void* record, std::uintptr_t gate)
     {
         ++g_gates.calls;
+        g_gates.gate = gate != 0;
         g_gates.extendedCalls += LootRuntime::g_data->extActive;
         g_gates.steps.clear();
         const std::vector<GateItem*> items = g_gates.items;
         for (GateItem* item : items)
         {
-            GateStep step = { item->id, false, kCauseRange, 0, 0 };
+            GateStep step = { item->id, false, kCauseRange, 0, 0, {}, false };
             step.cause = RunGateItem(record, *item, step);
             g_gates.steps.push_back(step);
         }
@@ -8688,23 +9799,20 @@ namespace
         }
     };
 
-    void TestLooseTries(const LootPlan::Plan& plan)
+    std::uint8_t g_gateRecord[0x600];
+    FakeFrame g_gateFrame;
+    void SetUpGates(StubRig& rig)
     {
         using namespace LootRuntime;
-        StubRig& rig = BuildRig(plan);
-        CHECK(rig.ok, "stub rig");
-        if (!rig.ok)
-            return;
-        const std::uint64_t hooks[2] = { reinterpret_cast<std::uint64_t>(&LootExtRangeA), reinterpret_cast<std::uint64_t>(&LootNearDecision) };
+        const std::uint64_t hooks[2] = { reinterpret_cast<std::uint64_t>(&LootExtRangeA), reinterpret_cast<std::uint64_t>(&LootHookN) };
         std::memcpy(rig.code + LootPatch::kCodePointers, hooks, sizeof(hooks));
         g_gates = GateGame{};
         g_gates.rig = &rig;
 
-        static std::uint8_t record[0x600];
-        static FakeFrame server;
-        static FakeCtx ctx{ &server, 1 };
+        std::uint8_t* const record = g_gateRecord;
+        static FakeCtx ctx{ &g_gateFrame, 1 };
         static std::int64_t pos[3] = { 7ll << 32, -(3ll << 32), 1ll << 31 };
-        for (std::uint32_t off = 0; off + 8 <= sizeof(record); off += 8)
+        for (std::uint32_t off = 0; off + 8 <= sizeof(g_gateRecord); off += 8)
             std::memcpy(record + off, &off, 4);
         void* ctxPtr = &ctx;
         std::memcpy(record, &ctxPtr, 8);
@@ -8717,9 +9825,11 @@ namespace
         f.staticComponent = &GateStatic;
         f.hasComponent = &GateHas;
         f.rights = &FakeRights;
-        g_fns = f;
+        f.lookup = &GateLookup;
+        SetGameFns(f);
         SetLooseOffsets();
         SetRightsRecord(record, g_rightsInfos);
+        SetInput(record);
         g_rights = RightsModel{};
         g_data = rig.data;
         g_trampoline = &GateMagnet;
@@ -8733,15 +9843,30 @@ namespace
         g_fakePlayer = 5;
         g_passChecks.rightsTest = true;
         g_missingAccessors.store(0);
+        // These tests take several items in one call. With the rule on: TestStacks.
+        g_protectStacks.store(0);
         LooseTry line;
         while (g_looseRing.Pop(line))
         {
         }
+    }
 
+    void TestLooseTries(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        StubRig& rig = BuildRig(plan);
+        CHECK(rig.ok, "stub rig");
+        if (!rig.ok)
+            return;
+        std::uint8_t* const record = g_gateRecord;
+        FakeFrame& server = g_gateFrame;
+        SetUpGates(rig);
+        LooseTry line;
         std::uint64_t sim = 0x1000;
         // A new world without items; the next call is an extended one.
         auto newWorld = [&] {
             ResetHookState();
+            g_localIdentity.store(0); // as the worker does when it starts
             SetFrame(server, kRoleServer, 1000, ++sim);
             const std::vector<GateItem*> items = g_gates.items;
             g_gates.items.clear();
@@ -8807,7 +9932,7 @@ namespace
                 for (int i = 0; i < kCount; ++i)
                 {
                     ++sum[want[i]];
-                    const LooseCache::Entry* e = g_looseCache.Touch(items[i].id, GetTickCount(), inserted);
+                    const LooseCache::Entry* e = Me().loose.Touch(items[i].id, GetTickCount(), inserted);
                     CHECK(g_gates.steps[i].extended && !inserted && e->outcome == want[i] && e->outcomes == 1u << want[i], "%s, item %d: %d, expected %d",
                         what, i, e->outcome, want[i]);
                     CHECK((e->sightBlocked != 0) == (want[i] == kSightBlocked && i != kNoIdBlocked), "%s, item %d: quick retries", what, i);
@@ -8894,7 +10019,7 @@ namespace
                         ++extended;
                         hookN += s.cause == kCauseTaken || s.cause == kCauseLeft ? 1 : 0;
                         taken += s.cause == kCauseTaken ? 1 : 0;
-                        const LooseCache::Entry* e = g_looseCache.Find(s.id, GetTickCount());
+                        const LooseCache::Entry* e = Me().loose.Find(s.id, GetTickCount());
                         REQUIRE(e != nullptr, "in the cache");
                         if (e == nullptr)
                             continue;
@@ -8927,16 +10052,16 @@ namespace
             g_rights = RightsModel{};
             g_passChecks.rightsTest = true;
             bool each = true;
-            for (int count : sure)
-                each = each && count >= 20;
-            CHECK(tries > 5000 && each, "%d tries, each result often enough (fewest: %d)", tries, *std::min_element(sure, sure + kLooseOutcomes));
+            for (int i = 0; i < kLooseOutcomes; ++i)
+                each = each && (i == kPartialRefused ? sure[i] == 0 : sure[i] >= 20); // no canTake stub in this model
+            CHECK(tries > 5000 && each, "%d tries, each result often enough (fewest: %d)", tries, *std::min_element(sure, sure + kPartialRefused));
             while (g_looseRing.Pop(line))
             {
             }
         }
 
         // ---- several calls: lines, hook N twice, quick retries ----
-        const auto find = [&](const GateItem& item) { return g_looseCache.Find(item.id, GetTickCount()); };
+        const auto find = [&](const GateItem& item) { return Me().loose.Find(item.id, GetTickCount()); };
         {
             GateItem near_ = make(3.5f), far_ = make(3.6f), full = make(2.0f), last = make(1.0f);
             near_.blocked = far_.blocked = last.blocked = true;
@@ -9011,8 +10136,8 @@ namespace
             {
             }
 
-            // 20 new lines in one call: 16 are kept.
-            std::vector<GateItem> many(20, near_);
+            // 24 new lines in one call (kCandidateCap): the ring has room for all of them.
+            std::vector<GateItem> many(kCandidateCap, near_);
             g_gates.items.clear();
             for (GateItem& item : many)
             {
@@ -9027,7 +10152,7 @@ namespace
             int lines = 0;
             while (g_looseRing.Pop(line))
                 CHECK(line.id == many[lines++].id, "in order");
-            CHECK(lines == 16 && g_looseRing.Lost() - lost == 4, "%d lines, %u lost", lines, g_looseRing.Lost() - lost);
+            CHECK(lines == 24 && g_looseRing.Lost() == lost, "%d lines, %u lost", lines, g_looseRing.Lost() - lost);
         }
         {
             // An item that is still there after its loot event.
@@ -9142,6 +10267,10 @@ namespace
             };
             const LooseCounts b2;
             CHECK(call() && nested == 2 && LooseCounts().Tries(b2) == 4, "nested: %u results for 4 tries", LooseCounts().Tries(b2));
+            CHECK(g_overlapSeen.load() == 1, "two calls at once are noticed");
+            newWorld();
+            CHECK(!call(), "and nothing is extended any more");
+            g_overlapSeen.store(0); // as after a restart
             g_gates.between = nullptr;
 
             // The entry is evicted before the result: it is counted, and the new entry gets nothing.
@@ -9155,7 +10284,7 @@ namespace
             g_gates.between = [&](GateItem&) {
                 bool inserted = false;
                 for (std::uint32_t id : same)
-                    g_looseCache.Touch(id, GetTickCount() + 5, inserted);
+                    Me().loose.Touch(id, GetTickCount() + 5, inserted);
             };
             const LooseCounts b3;
             CHECK(call() && find(evicted) == nullptr && LooseCounts().Tries(b3) == 1 && LooseCounts().Since(b3, kTotalTries + kHookNReached) == 1 &&
@@ -9163,7 +10292,7 @@ namespace
                 "evicted: one result, no item");
             for (std::uint32_t id : same)
             {
-                const LooseCache::Entry* e = g_looseCache.Find(id, GetTickCount());
+                const LooseCache::Entry* e = Me().loose.Find(id, GetTickCount());
                 CHECK(e == nullptr || (e->outcomes == 0 && e->missed == 0 && e->taken == 0), "the entry in its slot gets no result");
             }
             g_gates.between = nullptr;
@@ -9269,25 +10398,1182 @@ namespace
         g_trampoline = nullptr;
         ResetHookState();
         VirtualFree(rig.block, 0, MEM_RELEASE);
+        g_protectStacks.store(1);
         g_gates = GateGame{};
     }
 
+    // ---- the exclusion list, whole stacks and the sight ray, through the stubs (CONTRACTS.md 9, 10.2, 10.3) ----
+
+    struct LooseRig
+    {
+        StubRig& rig;
+        std::uint32_t tick = 1000, nextId = 500;
+        explicit LooseRig(const LootPlan::Plan& plan) : rig(BuildRig(plan))
+        {
+            CHECK(rig.ok, "stub rig");
+            if (!rig.ok)
+                return;
+            SetUpGates(rig);
+            LootRuntime::g_protectStacks.store(1);
+            LootRuntime::g_partialInstalled.store(1);
+            LootRuntime::g_raysInstalled.store(1);
+            NewWorld();
+        }
+        ~LooseRig()
+        {
+            using namespace LootRuntime;
+            g_protectStacks.store(1);
+            g_partialInstalled.store(0);
+            g_raysInstalled.store(0);
+            g_shelfRays.store(0);
+            g_filterGamePickup.store(1);
+            g_overlapSeen.store(0);
+            g_uiOpen.store(0);
+            g_effective.store(0);
+            g_localIdentity.store(0);
+            g_looseInstalled.store(0);
+            g_itemList = &g_emptyList;
+            g_input = FakeInput{};
+            g_data = nullptr;
+            g_trampoline = nullptr;
+            ResetHookState();
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            VirtualFree(rig.block, 0, MEM_RELEASE);
+            g_gates = GateGame{};
+        }
+        void NewWorld()
+        {
+            using namespace LootRuntime;
+            ResetHookState();
+            g_localIdentity.store(0);
+            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            const std::vector<GateItem*> items = g_gates.items;
+            g_gates.items.clear();
+            LootMagnetWrapper(g_gateRecord, 0);
+            g_gates.items = items;
+            g_localIdentity.store(PackIdentity(g_worldGeneration.load(), 5));
+        }
+        GateItem Make(float distance, std::uint32_t itemId, std::uint32_t amount = 1)
+        {
+            GateItem item = {};
+            item.guid = kGateGuid;
+            item.id = nextId++;
+            item.distance = distance;
+            item.ground = item.fits = item.hasLive = item.hasTemplate = true;
+            item.live.itemId = itemId;
+            item.live.amount = static_cast<decltype(item.live.amount)>(amount);
+            return item;
+        }
+        // One magnet call, extended or not. gate = its second argument. Returns whether it was extended.
+        bool Call(bool extend, bool gate)
+        {
+            using namespace LootRuntime;
+            if (LootInteract::PlayerState* p = LootInteract::FindPlayer(5, g_localIdentity.load(), GetTickCount()))
+            {
+                p->lastExtTick = GetTickCount() - (extend ? 1000 : 0);
+                p->itemsWait = false;
+            }
+            return Tick(gate);
+        }
+        // The same without touching the 10 Hz of the extension.
+        bool Tick(bool gate)
+        {
+            using namespace LootRuntime;
+            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            const int before = g_gates.extendedCalls;
+            LootMagnetWrapper(g_gateRecord, gate ? 1 : 0);
+            CHECK(Idle(), "nothing of the call is left");
+            return g_gates.extendedCalls != before;
+        }
+        bool Idle() const
+        {
+            const LootPatch::StubData& d = *rig.data;
+            bool idle = d.extActive == 0 && d.extThread == 0 && d.scratchId == 0 && d.scratchRange == 0.0f && d.stage == 0 && d.boxSize == 7.0f &&
+                d.rayPlayer == 0.25f && d.rayItem == 0.25f && d.watched == 0;
+            for (long thread : d.wholeOnly)
+                idle = idle && thread == 0;
+            return idle;
+        }
+        static int Taken()
+        {
+            int bits = 0;
+            for (std::size_t i = 0; i < g_gates.steps.size(); ++i)
+                bits |= g_gates.steps[i].cause == kCauseTaken || g_gates.steps[i].pulled ? 1 << i : 0;
+            return bits;
+        }
+    };
+
+    // Each way a loose item can reach the player, with one item on the list and one that isn't.
+    void TestLooseFilter(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        g_protectStacks.store(0); // both items in one call
+        constexpr std::uint32_t kStone = 1234, kTwig = 4321;
+        const LootFilter::ItemFilter noStones = ListOf(kStone);
+        static GateItem stone, twig;
+        const auto fresh = [&](float distance) {
+            stone = r.Make(distance, kStone);
+            twig = r.Make(distance, kTwig);
+            g_gates.items = { &stone, &twig };
+            g_itemList = &noStones;
+            g_uiOpen.store(0);
+            g_effective.store(kRowGroundBit | kRowDropsBit);
+            g_filterGamePickup.store(1);
+            g_overlapSeen.store(0);
+            g_input = FakeInput{};
+            r.NewWorld();
+        };
+        const auto autoCollect = [](bool on) {
+            const std::uint16_t flags = on ? 0x9234 : 0x8234;
+            std::memcpy(g_input.options + 0x5B8, &flags, 2);
+        };
+        constexpr int kBoth = 3, kTwigOnly = 2;
+        const float ways[] = { 0.3f, 1.0f }; // the magnet takes at once below 0.5 m, else it pulls
+
+        fresh(6.0f);
+        CHECK(r.Call(true, false) && r.Taken() == kTwigOnly && g_gates.steps[1].extended && !g_gates.steps[0].extended,
+            "extended: the listed item doesn't even get a candidate slot");
+        for (float distance : ways)
+        {
+            // The magnet's second argument is set because auto-collect is on. No key: the list counts.
+            fresh(distance);
+            autoCollect(true);
+            CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly && !g_gates.steps[0].extended, "%g m, the game's own call between two extended ones", distance);
+            CHECK(r.Call(true, true) && (r.Taken() & 1) == 0, "%g m, an extended call: the listed item stays with the game's own rules, too", distance);
+            fresh(distance);
+            autoCollect(true);
+            g_uiOpen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, menu or map open", distance);
+            fresh(distance);
+            g_effective.store(0);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, every row off", distance);
+            fresh(distance);
+            g_overlapSeen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, extension off for good after an overlap", distance);
+            // The key: everything, whatever the list says.
+            fresh(distance);
+            g_input.held = true;
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held", distance);
+            g_uiOpen.store(1);
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held with a menu open", distance);
+            // Not our player (yet), or the option is off: the game decides.
+            fresh(distance);
+            g_localIdentity.store(0);
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, player not recognised", distance);
+            fresh(distance);
+            g_filterGamePickup.store(0);
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, filter_game_pickup off", distance);
+            fresh(6.0f);
+            g_filterGamePickup.store(0);
+            CHECK(r.Call(true, true) && r.Taken() == kTwigOnly, "filter_game_pickup off: extended items still obey the list");
+            // A damaged list: nothing by itself. An empty one: everything.
+            fresh(distance);
+            LootFilter::ItemFilter paused = noStones;
+            paused.state = LootFilter::kPaused;
+            g_itemList = &paused;
+            CHECK(!r.Call(false, true) && r.Taken() == 0 && r.Call(true, true) && r.Taken() == 0, "%g m, list paused", distance);
+            g_itemList = &g_emptyList;
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, empty list", distance);
+            // An item whose data can't be read could be a listed one.
+            fresh(distance);
+            twig.fault = kFaultLive;
+            CHECK(!r.Call(false, true) && r.Taken() == 0 && g_itemReadOff.load() == 1, "%g m, unreadable item: left", distance);
+            g_itemList = &g_emptyList;
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, unreadable, but nothing is on the list", distance);
+            g_itemReadOff.store(0); // as after a restart
+            // The list changes while the call runs.
+            fresh(distance);
+            g_itemList = &g_emptyList;
+            g_gates.between = [&](GateItem& item) {
+                if (item.id == stone.id)
+                    g_itemList = &noStones;
+            };
+            CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly, "%g m, on the list since a moment", distance);
+            g_gates.between = nullptr;
+        }
+        // Switched off while the worker still says "go on": the game decides at once.
+        fresh(0.3f);
+        LootIdentity::g_active.store(false);
+        CHECK(!r.Call(true, true) && g_passThrough.load() == 0 && r.Taken() == kBoth, "not active: the game's own work, without any help of the worker");
+        LootIdentity::g_active.store(true);
+
+        // A fault ends the extension, not the list. Only when nobody knows about the key, the game decides.
+        static std::vector<std::string> said;
+        LootEngine::Config config;
+        config.policy = g_policy;
+        config.seen = LootRuntime::g_seen;
+        config.maxPlayers = g_maxPlayers;
+        config.eventsPerTick = static_cast<std::uint8_t>(g_eventsPerTick);
+        config.log = [](const char* line) { said.push_back(line); };
+        LootEngine::Status status;
+        LootEngine::Resolve(config, status);
+        const auto pumpSays = [&](const char* text) {
+            said.clear();
+            LootEngine::Pump(GetTickCount());
+            return std::any_of(said.begin(), said.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        };
+        static GateItem bad;
+        for (float distance : ways)
+        {
+            fresh(6.0f);
+            bad = r.Make(6.0f, kTwig);
+            bad.guid = reinterpret_cast<const std::uint8_t*>(0x10);
+            g_gates.items = { &bad };
+            CHECK(r.Call(true, true) && g_looseFaults.load() == 1, "a fault while classifying (%u)", g_looseFaults.load());
+            CHECK(pumpSays("The exclusion list still holds") == (distance == ways[0]), "one line");
+            fresh(distance);
+            autoCollect(true);
+            for (int n = 0; n < 2; ++n)
+                CHECK(!r.Call(true, true) && (r.Taken() & 1) == 0 && (n != 0 || r.Taken() == kTwigOnly), "%g m, after a fault: not extended, the list holds", distance);
+            g_looseFaults.store(0); // as after a restart
+            fresh(distance);
+            g_input.fault = true;
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth && g_inputOff.load() == 1, "%g m, key not readable: it counts as held", distance);
+            CHECK(pumpSays("the exclusion list does NOT hold") == (distance == ways[0]), "one line says so");
+            g_inputOff.store(0);
+        }
+
+        // Two calls at once: the inner one ends without taking the outer one's rules away.
+        fresh(0.3f);
+        static GateItem inner;
+        inner = r.Make(0.3f, kStone);
+        int depth = 0, innerTaken = 0;
+        g_gates.between = [&](GateItem& item) {
+            if (depth++ != 0 || item.id != stone.id)
+                return;
+            const std::vector<GateItem*> items = g_gates.items;
+            const std::vector<GateStep> steps = g_gates.steps;
+            g_gates.items = { &inner };
+            std::thread([&] { LootMagnetWrapper(g_gateRecord, 1); }).join();
+            innerTaken = r.Taken();
+            g_gates.items = items;
+            g_gates.steps = steps;
+        };
+        SetFrame(g_gateFrame, kRoleServer, ++r.tick, 0x1000);
+        LootMagnetWrapper(g_gateRecord, 1);
+        CHECK(depth == 3 && innerTaken == 0 && r.Taken() == kTwigOnly && r.Idle(), "overlapping calls on two threads: both obey the list");
+        g_gates.between = nullptr;
+
+        // The lines: what was left, once per item and reason, and what was taken after all.
+        fresh(3.0f);
+        LooseTry line;
+        while (g_looseRing.Pop(line))
+        {
+        }
+        CHECK(r.Call(true, false) && r.Call(true, false) && g_looseRing.Pop(line) && line.id == stone.id && line.reason == kReasonExcluded &&
+                !line.laterTaken && line.item.itemId == kStone && !g_looseRing.Pop(line),
+            "one line: excluded");
+        g_itemList = &g_emptyList;
+        CHECK(r.Call(true, false) && (r.Taken() & 1) != 0 && g_looseRing.Pop(line) && line.id == stone.id && line.reason == kReasonExcluded &&
+                line.laterTaken && !g_looseRing.Pop(line),
+            "taken off the list: collected, one more line");
+    }
+
+    // A bag with room for 1.4 stacks and three stacks on the ground.
+    void TestStacks(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        constexpr std::uint32_t kStone = 1234;
+        constexpr int kStack = 40, kRoom = 56, kArrives = 4; // ticks from the event to the item in the bag
+        struct Outcome
+        {
+            int inBag, onGround, lost, ticks;
+        };
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        const auto play = [&](bool protect, bool key, float distance, int room, int stacks) {
+            g_protectStacks.store(protect ? 1 : 0);
+            g_input.held = key;
+            static std::vector<GateItem> ground;
+            ground.clear();
+            for (int i = 0; i < stacks; ++i)
+                ground.push_back(r.Make(distance, kStone, kStack));
+            g_gates.items.clear();
+            for (GateItem& item : ground)
+                g_gates.items.push_back(&item);
+            r.NewWorld();
+            Outcome o{ 0, 0, 0, 0 };
+            struct Flying
+            {
+                GateItem* item;
+                int left;
+            };
+            std::vector<Flying> flying;
+            int last = 0;
+            for (int t = 0; t < 60; ++t)
+            {
+                // The pickup handler gives what fits; the entity is gone, and so is the rest.
+                for (std::size_t i = 0; i < flying.size();)
+                {
+                    if (--flying[i].left > 0)
+                    {
+                        ++i;
+                        continue;
+                    }
+                    const int fits = (std::min)(kStack, room - o.inBag);
+                    if (fits > 0)
+                    {
+                        o.inBag += fits;
+                        o.lost += kStack - fits;
+                        g_gates.items.erase(std::find(g_gates.items.begin(), g_gates.items.end(), flying[i].item));
+                        last = t;
+                    }
+                    flying.erase(flying.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+                g_gates.room = room - o.inBag;
+                const std::vector<GateItem*> before = g_gates.items;
+                r.Tick(true);
+                int taken = 0;
+                for (std::size_t i = 0; i < before.size(); ++i)
+                    if (g_gates.steps[i].cause == kCauseTaken)
+                    {
+                        ++taken;
+                        if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i]; }))
+                            flying.push_back({ before[i], kArrives });
+                    }
+                CHECK(!protect || key || taken <= 1, "one take per call (%d)", taken);
+                Sleep(16);
+            }
+            o.onGround = static_cast<int>(g_gates.items.size()) * kStack;
+            o.ticks = last;
+            CHECK(o.inBag + o.onGround + o.lost == stacks * kStack, "every item is somewhere");
+            g_input.held = false;
+            return o;
+        };
+        for (float distance : { 0.3f, 3.0f })
+        {
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            const Outcome o = play(true, false, distance, kRoom, 3);
+            CHECK(o.lost == 0 && o.inBag == kStack && o.onGround == 2 * kStack, "%g m: one stack in the bag, two on the ground, nothing lost (%d, %d, %d)",
+                distance, o.inBag, o.onGround, o.lost);
+            int partial = 0;
+            while (g_looseRing.Pop(line))
+                partial += line.reason == kReasonPartialStack && line.outcome == kPartialRefused ? 1 : 0;
+            CHECK(partial == 2, "%g m: two lines with partial_stack (%d)", distance, partial);
+            const Outcome old = play(false, false, distance, kRoom, 3);
+            CHECK(old.lost != 0, "%g m: without the rule, %d of 120 are lost", distance, old.lost);
+        }
+        // Enough room: all of them, one after the other and faster than one per 100 ms.
+        const Outcome all = play(true, false, 3.0f, 5 * kStack, 5);
+        CHECK(all.lost == 0 && all.inBag == 5 * kStack && all.ticks <= 45, "five stacks in %d ticks", all.ticks);
+        // The key: what fits is taken, as in the game.
+        const Outcome key = play(true, true, 0.3f, 16, 1);
+        CHECK(key.inBag == 16 && key.lost == 24, "key held: the game's own rule (%d in the bag)", key.inBag);
+        // After a fault nothing is extended any more, but a stack still comes whole or not at all.
+        g_looseFaults.store(1);
+        LootEngine::Pump(GetTickCount());
+        const Outcome fault = play(true, false, 0.3f, 16, 1);
+        CHECK(fault.lost == 0 && fault.inBag == 0 && fault.onGround == kStack, "after a fault: the stack stays (%d in the bag)", fault.inBag);
+        g_looseFaults.store(0);
+        // Somebody without rules: the same.
+        g_gates.room = 16;
+        static GateItem one;
+        one = r.Make(0.3f, kStone, kStack);
+        g_gates.items = { &one };
+        r.NewWorld();
+        g_localIdentity.store(0);
+        r.Tick(true);
+        CHECK(r.Taken() == 1, "no rules: the game's own canTake");
+    }
+
+    // The sight ray of a blocked item gets other heights, only for this item, and never more than six times.
+    void TestShelfRays(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        static GateItem shelf, other;
+        const auto fresh = [&](float distance, float player, float item) {
+            shelf = r.Make(distance, 1);
+            shelf.blocked = true;
+            shelf.openAt[0] = player;
+            shelf.openAt[1] = item;
+            other = r.Make(2.0f, 2);
+            other.fits = false; // stays, and never blocked
+            g_gates.items = { &shelf, &other };
+            r.NewWorld();
+        };
+        const auto heights = [&](float& player, float& item) {
+            const bool extended = r.Call(true, false);
+            CHECK(g_gates.steps[1].rays[0] == 0.25f && g_gates.steps[1].rays[1] == 0.25f, "the next item has the game's own heights");
+            player = g_gates.steps[0].rays[0];
+            item = g_gates.steps[0].rays[1];
+            return extended && g_gates.steps[0].extended;
+        };
+        float p = 0.0f, i = 0.0f;
+        // Off: always the game's own.
+        g_shelfRays.store(0);
+        fresh(2.0f, 0.05f, 0.05f);
+        for (int n = 0; n < 4; ++n)
+            CHECK(!heights(p, i) || (p == 0.25f && i == 0.25f), "off");
+        g_shelfRays.store(1);
+        fresh(2.0f, 0.0f, 0.0f);
+        LooseCache::Entry* entry = nullptr;
+        int changed = 0, tries = 0;
+        for (int n = 0; n < 12; ++n)
+        {
+            if (entry != nullptr)
+                entry->missed = 0; // no wait for the back-off
+            const bool extended = heights(p, i);
+            entry = LootInteract::g_players[0].loose.Find(shelf.id, GetTickCount());
+            REQUIRE(extended && entry != nullptr, "try %d", n);
+            ++tries;
+            const bool own = p == 0.25f && i == 0.25f;
+            changed += own ? 0 : 1;
+            CHECK(n == 0 || n > 6 ? own : n % 2 != 0 ? p == 0.05f && i == 0.05f : p == 0.6f && i == 0.1f, "try %d: %g/%g", n, p, i);
+        }
+        CHECK(changed == kRayTries && tries == 12, "%d of %d tries with other heights", changed, tries);
+        // Walking away and back starts again.
+        shelf.distance = 4.5f;
+        CHECK(heights(p, i) && p == 0.25f && i == 0.25f, "farther away: the game's own heights");
+        shelf.distance = 2.0f;
+        entry->missed = 0;
+        CHECK(heights(p, i) && p == 0.05f && entry->rays == 1, "a new approach: from the start (%g, %u)", p, entry->rays);
+        // Too far away: the game's own.
+        fresh(3.2f, 0.0f, 0.0f);
+        for (int n = 0; n < 3; ++n)
+            CHECK(heights(p, i) && p == 0.25f && i == 0.25f, "beyond 3 m");
+        // Each pair can be the one that works. The line says what helped.
+        for (int pair = 1; pair < 3; ++pair)
+        {
+            LooseTry line;
+            while (g_looseRing.Pop(line))
+            {
+            }
+            fresh(2.0f, kRayPairs[pair][0], kRayPairs[pair][1]);
+            int calls = 0;
+            while (calls < 6 && (r.Taken() & 1) == 0)
+            {
+                if (LooseCache::Entry* e = LootInteract::g_players[0].loose.Find(shelf.id, GetTickCount()))
+                    e->missed = 0;
+                heights(p, i);
+                ++calls;
+            }
+            CHECK(calls == pair + 1 && p == kRayPairs[pair][0] && i == kRayPairs[pair][1], "pair %d takes it in call %d", pair, calls);
+            bool later = false;
+            while (g_looseRing.Pop(line))
+                later = later || (line.id == shelf.id && line.laterTaken && line.reason == kReasonSightBlocked && line.rays == pair);
+            CHECK(later == (pair == 2), "pair %d: a line if a line was written before", pair);
+        }
+        // Not without the proven sites, and not any more after an overlap: also not in the call it happens in.
+        g_raysInstalled.store(0);
+        fresh(2.0f, 0.0f, 0.0f);
+        for (int n = 0; n < 3; ++n)
+            CHECK(heights(p, i) && p == 0.25f, "sites not written");
+        g_raysInstalled.store(1);
+        fresh(2.0f, 0.0f, 0.0f);
+        heights(p, i);
+        const auto overlap = [&](GateItem& item) {
+            if (item.id != shelf.id || g_overlapSeen.load() != 0)
+                return;
+            CHECK(r.rig.data->rayPlayer == 0.05f && r.rig.data->boxSize > 7.0f, "set for this item");
+            std::thread([&] {
+                g_gates.between = nullptr;
+                const std::vector<GateItem*> items = g_gates.items;
+                const std::vector<GateStep> steps = g_gates.steps;
+                g_gates.items.clear();
+                LootMagnetWrapper(g_gateRecord, 0);
+                g_gates.items = items;
+                g_gates.steps = steps;
+            }).join();
+            CHECK(r.rig.data->rayPlayer == 0.25f && r.rig.data->rayItem == 0.25f && r.rig.data->boxSize == 7.0f, "a second call: the game's own values at once");
+        };
+        g_gates.between = overlap;
+        r.Call(true, false);
+        CHECK(g_overlapSeen.load() == 1, "overlap seen");
+        for (int n = 0; n < 3; ++n)
+            CHECK(!heights(p, i) && p == 0.25f, "and for good");
+        g_overlapSeen.store(0);
+        // The magnet faults right after hook A: heights, box and guard go back.
+        fresh(2.0f, 0.0f, 0.0f);
+        heights(p, i);
+        LootInteract::g_players[0].lastExtTick = GetTickCount() - 1000;
+        bool wereSet = false;
+        g_gates.between = [&](GateItem&) {
+            wereSet = r.rig.data->rayPlayer == 0.05f && r.rig.data->boxSize > 7.0f && r.rig.data->watched == 1 &&
+                r.rig.data->wholeOnly[0] == static_cast<long>(GetCurrentThreadId());
+        };
+        g_trampoline = &OneItemMagnet;
+        CHECK(CallHandlesFault(g_gateRecord) && wereSet && r.Idle(), "a fault in the magnet: every value is the game's own again");
+        g_trampoline = &GateMagnet;
+        g_passOwner = 0;
+        g_gates.between = nullptr;
+    }
+
+    // ---- the interact key and the option (CONTRACTS.md 8.4) ----
+
+    void TestInput(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        StubRig& rig = BuildRig(plan);
+        CHECK(rig.ok, "stub rig");
+        if (!rig.ok)
+            return;
+        SetUpGates(rig);
+        const auto option = [](bool on) {
+            const std::uint16_t flags = on ? 0x9234 : 0x8234; // other bits around 0x1000
+            std::memcpy(g_input.options + 0x5B8, &flags, 2);
+        };
+        LootCore::MagnetCall call;
+        for (int i = 0; i < 4; ++i)
+        {
+            option((i & 1) != 0);
+            g_input.held = (i & 2) != 0;
+            ReadInput(g_gateRecord, call);
+            CHECK(call.autoCollect == ((i & 1) != 0) && call.interactHeld == ((i & 2) != 0), "option %d, key %d", i & 1, i >> 1);
+        }
+
+        GateItem item = {};
+        item.guid = kGateGuid;
+        item.id = 77;
+        item.distance = 6.0f;
+        item.fits = item.hasLive = true;
+        item.live = { 1234, 1, 0, 3 };
+        g_gates.items = { &item };
+        SetFrame(g_gateFrame, kRoleServer, 1000, 0x1000);
+        // gate = the second argument of the magnet: set with the option on, without any key.
+        const auto extended = [&](std::uintptr_t gate) {
+            ResetHookState();
+            g_localIdentity.store(kMe);
+            const int before = g_gates.extendedCalls, asked = g_input.asked;
+            LootMagnetWrapper(g_gateRecord, gate);
+            CHECK(g_input.asked - asked <= 1, "the key is read once per call");
+            return g_gates.extendedCalls != before && g_gates.steps[0].cause == kCauseTaken;
+        };
+        g_input.held = false;
+        option(true);
+        CHECK(extended(1), "option on, no key, second argument set: the mod collects");
+        option(false);
+        CHECK(extended(0), "option off, no key: the mod collects");
+        g_input.held = true;
+        CHECK(!extended(1) && !extended(0), "key held: loose items are the game's own work");
+        g_input.held = false;
+
+        // Not readable: as if the key were held, and only the loose items go off, for good.
+        const std::uint32_t entry = g_entryFaults.load();
+        g_input.fault = true;
+        CHECK(!extended(1) && g_inputOff.load() == 1 && g_entryFaults.load() == entry, "a fault: nothing extended");
+        g_input.fault = false;
+        CHECK(!extended(1), "and it isn't read again");
+        g_inputOff.store(0); // as after a restart
+        CHECK(extended(1), "control");
+        GameFns f = g_fns;
+        f.keyHeld = nullptr;
+        g_fns = f;
+        CHECK(!extended(1), "key function not proven: nothing extended");
+        SetGameFns(f);
+
+        g_effective.store(0);
+        g_localIdentity.store(0);
+        g_looseInstalled.store(0);
+        g_data = nullptr;
+        g_trampoline = nullptr;
+        ResetHookState();
+        VirtualFree(rig.block, 0, MEM_RELEASE);
+        g_protectStacks.store(1);
+        g_gates = GateGame{};
+        g_input = FakeInput{};
+    }
+
+    // ---- two players with different rules (CONTRACTS.md 8.3) ----
+
+    struct Wish
+    {
+        std::uint32_t player = 0;
+        LootCore::Decision decision = LootCore::kCollect;
+        LootCore::PlayerPolicy policy;
+    };
+    std::vector<Wish> g_wishes;
+    LootCore::Decision WishPolicy(const LootCore::MagnetCall& call, LootCore::PlayerPolicy& out)
+    {
+        for (const Wish& w : g_wishes)
+            if (w.player == call.playerId)
+            {
+                out = w.policy;
+                return w.decision;
+            }
+        return LootCore::kVanilla;
+    }
+
+    LootInteract::PlayerState* StateOf(std::uint32_t player)
+    {
+        for (LootInteract::PlayerState& p : LootInteract::g_players)
+            if (p.playerId == player)
+                return &p;
+        return nullptr;
+    }
+
+    // Server setup: 16 entries, and the provider is a table.
+    struct ManyPlayers
+    {
+        ManyPlayers()
+        {
+            LootRuntime::g_policy = &WishPolicy;
+            LootRuntime::g_maxPlayers = LootInteract::kMaxPlayers;
+            LootRuntime::g_seen = &NoteSeenBy;
+        }
+        ~ManyPlayers()
+        {
+            LootRuntime::ResetHookState();
+            LootRuntime::g_policy = &LootIdentity::ClientPolicy;
+            LootRuntime::g_maxPlayers = 1;
+            LootRuntime::g_seen = nullptr;
+            g_wishes.clear();
+            g_seenBy.clear();
+        }
+    };
+
+    // Loose items, through the wrapper, the stubs and the hooks.
+    void TestTwoPlayersLoose(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        StubRig& rig = BuildRig(plan);
+        CHECK(rig.ok, "stub rig");
+        if (!rig.ok)
+            return;
+        SetUpGates(rig);
+        const ManyPlayers many;
+        ResetHookState();
+        constexpr std::uint32_t kA = 5, kB = 6, kGuest = 9;
+        constexpr std::uint32_t kStone = 1234, kTwig = 4321;
+        const LootFilter::ItemFilter noStones = ListOf(kStone);
+        const auto reset = [&] {
+            g_wishes.assign(2, Wish{});
+            Wish& a = g_wishes[0];
+            a.player = kA;
+            a.policy.sessionKey = 0xA1;
+            a.policy.rows = LootCore::kGround;
+            a.policy.radius[0] = 10.0f;
+            a.policy.filter = &g_emptyList;
+            Wish& b = g_wishes[1];
+            b = a;
+            b.player = kB;
+            b.policy.sessionKey = 0xB2;
+            b.policy.radius[0] = 5.0f;
+            b.policy.filter = &noStones;
+        };
+        reset();
+        GateItem distant = {}, stone = {}, twig = {};
+        distant.guid = kGateGuid;
+        distant.ground = distant.fits = distant.hasLive = true;
+        distant.id = 101;
+        distant.distance = 8.0f;
+        distant.live = { kTwig, 1, 0, 1 };
+        stone = twig = distant;
+        stone.id = 102;
+        twig.id = 103;
+        stone.distance = twig.distance = 4.5f;
+        stone.live.itemId = kStone;
+        g_gates.items = { &distant, &stone, &twig };
+        std::uint32_t tick = 1000;
+        float box = 0.0f;
+        g_trampoline = [](void* r, std::uintptr_t g) { g_seen.box = g_data->boxSize; GateMagnet(r, g); };
+        // One call for a player; bits: which of the three items were taken.
+        const auto call = [&](std::uint32_t player) {
+            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            g_fakePlayer = g_rights.player = player;
+            if (LootInteract::PlayerState* p = StateOf(player))
+                p->lastExtTick = GetTickCount() - 1000; // no wait for the 10 Hz
+            LootMagnetWrapper(g_gateRecord, 0);
+            box = g_seen.box;
+            CHECK(rig.data->extActive == 0 && rig.data->boxSize == 7.0f && rig.data->scratchId == 0 && g_passOwner == 0, "nothing of the call is left");
+            int taken = 0;
+            for (std::size_t i = 0; i < g_gates.steps.size(); ++i)
+                taken |= g_gates.steps[i].cause == kCauseTaken ? 1 << i : 0;
+            return taken;
+        };
+        CHECK(call(kA) == 7 && box == 11.0f, "A: 10 m, no list: all three (box %g)", box);
+        CHECK(call(kB) == 4 && box == 7.0f, "B: 5 m and no stones: only the twig (box %g)", box);
+        CHECK(!g_gates.steps[0].extended && !g_gates.steps[1].extended, "for B the others were not even tried");
+        CHECK(call(kGuest) == 0 && box == 7.0f && StateOf(kGuest) == nullptr, "somebody without a policy: vanilla, and nothing is remembered");
+        CHECK(call(kA) == 0 && StateOf(kA) != StateOf(kB) && StateOf(kA)->loose.LiveCount(GetTickCount()) == 3, "A again: the repeat filter is A's own");
+        {
+            const std::uint32_t now = GetTickCount();
+            CHECK(StateOf(kA)->loose.Find(103, now)->taken == 1 && StateOf(kB)->loose.Find(103, now)->taken == 1 &&
+                    StateOf(kB)->loose.Find(102, now)->extended == 0,
+                "each has his own counts");
+        }
+        bool foreign = false;
+        for (const SeenBy& s : g_seenBy)
+            foreign = foreign || s.verdict != (s.player == kB && s.item == kStone ? LootFilter::kExcluded : LootFilter::kAllow);
+        CHECK(g_seenBy.size() == 5 && !foreign, "each item is reported once per player who may see it, with his verdict (%zu)", g_seenBy.size());
+
+        // Nothing that A wants reaches B, one after the other.
+        for (int i = 0; i < 20; ++i)
+        {
+            const std::uint32_t player = i % 2 == 0 ? kA : kB;
+            call(player);
+            CHECK(box == (player == kA ? 11.0f : 7.0f), "call %d: box %g", i, box);
+        }
+        // kFilterOnly and kVanilla: no longer reach, whatever the rows say.
+        ResetHookState();
+        g_wishes[0].decision = LootCore::kFilterOnly;
+        CHECK(call(kA) == 0 && box == 7.0f && call(kB) == 4, "A's menu is open; B goes on");
+        g_wishes[0].decision = LootCore::kCollect;
+        g_wishes[0].policy.sessionKey = 0;
+        CHECK(call(kA) == 0 && box == 7.0f, "no session: vanilla");
+
+        // The rules change between hook A and hook N, inside one call.
+        const struct { const char* what; std::function<void(Wish&)> change; } changes[] = {
+            { "switched off", [](Wish& w) { w.decision = LootCore::kVanilla; } },
+            { "row off", [](Wish& w) { w.policy.rows = 0; } },
+            { "smaller radius", [](Wish& w) { w.policy.radius[0] = 2.0f; } },
+            { "now on the list", [&](Wish& w) { w.policy.filter = &noStones; } },
+            { "list damaged", [](Wish& w) { w.policy.filter = nullptr; } },
+            { "another session", [](Wish& w) { w.policy.sessionKey = 0xA9; } } };
+        for (const auto& change : changes)
+        {
+            ResetHookState();
+            reset();
+            g_gates.items = { &stone };
+            g_gates.between = [&](GateItem&) { change.change(g_wishes[0]); };
+            const std::uint32_t sent = g_rowTotals[0].sent.load();
+            CHECK(call(kA) == 0 && g_gates.steps[0].extended && g_rowTotals[0].sent.load() == sent, "%s during the call: no event", change.what);
+            g_gates.between = nullptr;
+        }
+        // Pass-through switches everything off at once.
+        ResetHookState();
+        reset();
+        LootEngine::SetPassThrough(true);
+        CHECK(call(kA) == 0 && box == 7.0f && call(kB) == 0, "pass-through");
+        LootEngine::SetPassThrough(false);
+        CHECK(call(kA) == 1, "and back");
+        // The entity id goes to another account: it starts from scratch.
+        CHECK(StateOf(kA)->loose.LiveCount(GetTickCount()) == 1, "known item");
+        g_wishes[0].policy.sessionKey = 0xAA;
+        CHECK(call(kA) == 1 && StateOf(kA)->sessionKey == 0xAA && StateOf(kA)->loose.Find(102, GetTickCount())->taken == 1, "a new session forgets the old one");
+        // 16 entries. A 17th player waits until one was not used for a second.
+        ResetHookState();
+        const std::uint32_t now = GetTickCount();
+        for (std::uint32_t id = 1; id <= 16; ++id)
+            CHECK(LootInteract::FindPlayer(id, id, now + id) != nullptr, "entry %u", id);
+        CHECK(LootInteract::FindPlayer(40, 40, now + 20) == nullptr && StateOf(1) != nullptr, "full: vanilla, nobody loses his entry");
+        CHECK(LootInteract::FindPlayer(40, 40, now + 1001) != nullptr && StateOf(1) == nullptr && StateOf(2) != nullptr, "the oldest unused one");
+
+        g_gates.items.clear();
+        g_looseInstalled.store(0);
+        g_data = nullptr;
+        g_trampoline = nullptr;
+        g_fakePlayer = 5;
+        VirtualFree(rig.block, 0, MEM_RELEASE);
+        g_protectStacks.store(1);
+        g_gates = GateGame{};
+        g_rights = RightsModel{};
+    }
+
+    // Corpses, chests and plants: the passes of two players in one world.
+    void TestTwoPlayersPass()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        const ManyPlayers many;
+        static constexpr std::uint32_t kA = 7, kB = 8;
+        const auto reset = [&](std::vector<FakeEntity*> entities) {
+            StartWorld(std::move(entities));
+            g_worldGeneration.store(1);
+            g_seenBy.clear();
+            g_wishes.assign(2, Wish{});
+            for (int i = 0; i < 2; ++i)
+            {
+                Wish& w = g_wishes[i];
+                w.player = i == 0 ? kA : kB;
+                w.policy.sessionKey = 0xA0u + i;
+                w.policy.rows = LootCore::kGround | LootCore::kEnemyCorpses | LootCore::kWorldChests;
+                w.policy.radius[0] = w.policy.radius[2] = w.policy.radius[3] = 8.0f;
+                w.policy.filter = &g_emptyList;
+            }
+        };
+        int events[2] = {};
+        std::size_t mostPerTick = 0;
+        // Passes of both players in the same game ticks. The fake game checks who the events name.
+        const auto play = [&](int ticks) {
+            for (int t = 0; t < ticks; ++t)
+            {
+                ++g_world.tick;
+                g_world.now += 100;
+                std::size_t perTick = 0;
+                for (std::size_t i = 0; i < g_world.entities.size();)
+                {
+                    FakeEntity* e = g_world.entities[i];
+                    if (e->removeIn > 0 && --e->removeIn == 0)
+                        g_world.entities.erase(g_world.entities.begin() + i);
+                    else
+                        ++i;
+                }
+                g_ring.Record(kA, GetTickCount(), g_playerAt); // as the wrapper does for every player
+                g_ring.Record(kB, GetTickCount(), g_playerAt);
+                for (int i = 0; i < 2; ++i)
+                {
+                    const std::uint32_t player = (t + i) % 2 == 0 ? kA : kB; // who comes first changes
+                    g_rights.player = player;
+                    const LootCore::MagnetCall call = PassCall(g_world.now, g_world.tick, player);
+                    LootCore::PlayerPolicy policy;
+                    if (g_policy(call, policy) != LootCore::kCollect)
+                        continue;
+                    PlayerState* state = FindPlayer(player, policy.sessionKey, g_world.now);
+                    g_fakeClockUs = g_world.now * 1000ull;
+                    InteractPass(call, policy, *state);
+                    const std::size_t sent = g_world.acceptEvents.size() + g_world.lootEvents.size();
+                    events[player - kA] += static_cast<int>(sent);
+                    perTick += sent;
+                    ProcessAccepts(player);
+                    ProcessLoots(player);
+                    CheckResults(call, *state);
+                }
+                mostPerTick = (std::max)(mostPerTick, perTick);
+                ProcessRolls();
+            }
+        };
+        const auto played = [&](std::vector<FakeEntity*> entities, std::function<void(Wish&, Wish&)> set, int ticks = 60) {
+            reset(std::move(entities));
+            set(g_wishes[0], g_wishes[1]);
+            events[0] = events[1] = 0;
+            play(ticks);
+        };
+        static FakeEntity body, chest;
+        const auto newBody = [&](double distance) {
+            body = Container(kCorpseName, 301, distance);
+            return std::vector<FakeEntity*>{ &body };
+        };
+
+        played(newBody(3), [](Wish&, Wish&) {});
+        CHECK(g_world.accepts == 1 && g_world.loots == 1 && Bag(401) == 5 && (events[0] == 0 || events[1] == 0), "both may: one of them, once");
+        played(newBody(3), [](Wish& a, Wish&) { a.policy.rows = LootCore::kGround; });
+        CHECK(events[0] == 0 && events[1] == 2 && Bag(401) == 5, "A has the row off: only B sends events (%d/%d)", events[0], events[1]);
+        played(newBody(6), [](Wish&, Wish& b) { b.policy.radius[2] = 4.0f; });
+        CHECK(events[0] == 2 && events[1] == 0 && Bag(401) == 5, "6 m, B reaches 4 m: only A (%d/%d)", events[0], events[1]);
+        played(newBody(3), [](Wish& a, Wish&) { a.decision = LootCore::kVanilla; });
+        CHECK(events[0] == 0 && events[1] == 2, "A has no policy: only B");
+
+        // The list of A: he leaves the body before he touches it, and B may have it.
+        {
+            const LootFilter::ItemFilter list = ListOf(401);
+            const std::uint32_t skipped = g_skippedSources.load();
+            played(newBody(3), [&](Wish& a, Wish& b) { a.policy.filter = &list; b.decision = LootCore::kVanilla; });
+            CHECK(events[0] == 0 && g_skippedSources.load() == skipped + 1 && body.offer[0x18] == 0 && StateOf(kA)->tracked.LiveCount(StateOf(kA)->PassClock()) == 1,
+                "on A's list: no event at all, counted once");
+            const std::vector<AttemptLine> lines = TakeLines();
+            CHECK(lines.size() == 1 && lines[0].info.end == kEndExcluded, "and the log says why");
+            CHECK(!g_seenBy.empty() && g_seenBy[0].player == kA && g_seenBy[0].item == 401 && g_seenBy[0].verdict == LootFilter::kExcluded, "seen");
+            g_wishes[1].decision = LootCore::kCollect;
+            play(60);
+            CHECK(events[0] == 0 && events[1] == 2 && Bag(401) == 5, "B, without a list, takes it");
+        }
+        // A list that is damaged stops only its owner, and only as long as it is.
+        played(newBody(3), [](Wish& a, Wish& b) { a.policy.filter = nullptr; b.decision = LootCore::kVanilla; });
+        CHECK(events[0] == 0, "no usable list: nothing");
+        g_wishes[0].policy.filter = &g_emptyList;
+        play(60);
+        CHECK(events[0] == 2 && Bag(401) == 5, "usable again: collected");
+        // The roll of a chest brings something from the list: nothing of it is taken, by nobody.
+        {
+            const LootFilter::ItemFilter list = ListOf(50302);
+            chest = Container(kRandomChestName, 302, 3);
+            chest.random = true;
+            played({ &chest }, [&](Wish& a, Wish& b) { a.policy.filter = &list; b.decision = LootCore::kVanilla; });
+            CHECK(events[0] == 1 && g_world.accepts == 1 && g_world.loots == 0 && chest.slots[0].count == 5 && chest.slots[1].count == 1,
+                "after the accept: the chest keeps everything");
+            g_wishes[1].decision = LootCore::kCollect;
+            g_wishes[0].policy.filter = &g_emptyList;
+            play(100);
+            CHECK(events[0] == 1 && events[1] == 0 && g_world.bag.empty(), "and stays for the hand, also after the list changed");
+        }
+        // Switched off between the accept and the loot event: the loot event is dropped.
+        for (int how = 0; how < 3; ++how)
+        {
+            played(newBody(3), [](Wish&, Wish& b) { b.decision = LootCore::kVanilla; }, 0);
+            while (events[0] == 0 && g_world.tick < 100000)
+                play(1);
+            CHECK(g_world.accepts == 1 && g_world.loots == 0, "accepted");
+            if (how == 0)
+                g_wishes[0].decision = LootCore::kVanilla;
+            else if (how == 1)
+                g_wishes[0].policy.rows = LootCore::kGround;
+            else
+                g_wishes[0].policy.sessionKey = 0xAF; // another account under the same entity id
+            g_wishes[1].decision = LootCore::kCollect;
+            play(100);
+            CHECK(events[0] == 1 && events[1] == 0 && g_world.loots == 0, "case %d: the planned event is gone, and nobody else takes over", how);
+        }
+        // The policy changes in the middle of a pass. Question 1 is that of the call, question 2
+        // comes right before the event.
+        {
+            static int asked = 0;
+            static int offAt = 0;
+            static int how = 0;
+            for (how = 0; how < 4; ++how)
+            {
+                for (offAt = 2; offAt <= 3; ++offAt)
+                {
+                    played(newBody(3), [](Wish&, Wish& b) { b.decision = LootCore::kVanilla; }, 2);
+                    CHECK(g_world.accepts == 0, "not yet");
+                    asked = 0;
+                    g_policy = [](const LootCore::MagnetCall& call, LootCore::PlayerPolicy& out) {
+                        const LootCore::Decision decision = WishPolicy(call, out);
+                        if (call.playerId != kA || ++asked < offAt)
+                            return decision;
+                        if (how == 1)
+                            out.rows = LootCore::kGround;
+                        else if (how == 2)
+                            out.radius[2] = 2.0f;
+                        else if (how == 3)
+                            out.sessionKey = 0xAF;
+                        return how == 0 ? LootCore::kVanilla : decision;
+                    };
+                    play(1); // the accept is due in this pass
+                    CHECK(g_world.accepts == (offAt == 2 ? 0 : 1), "change %d at question %d: %d accepts", how, offAt, g_world.accepts);
+                    g_policy = &WishPolicy;
+                }
+            }
+        }
+        // Two events per game tick for all together.
+        {
+            static FakeEntity plants[12];
+            std::vector<FakeEntity*> list;
+            for (int i = 0; i < 12; ++i)
+            {
+                plants[i] = Entity(kPlantName, 330 + i, 1.0 + 0.2 * i);
+                plants[i].inDol = plants[i].destroyOnLoot = true;
+                list.push_back(&plants[i]);
+            }
+            mostPerTick = 0;
+            played(list, [](Wish&, Wish&) {}, 200);
+            CHECK(mostPerTick == 2 && g_world.accepts == 12 && g_world.loots == 12 && events[0] > 0 && events[1] > 0,
+                "12 plants, both players: at most %zu events per tick (%d/%d), %d accepts, %d loots", mostPerTick, events[0], events[1],
+                g_world.accepts, g_world.loots);
+            CHECK(g_world.entities.empty() && g_world.bag.size() == 12 && Bag(430) == 5 && Bag(441) == 5, "each plant was harvested once");
+        }
+        g_ring.Clear();
+        g_rights = RightsModel{};
+    }
+
+    // ---- our own player: the site in client_player_focus and its stub (CONTRACTS.md 8.1) ----
+
+    void WriteFocusRecord(std::uint8_t* record, const std::int64_t* transform)
+    {
+        std::memset(record, 0xEE, LootIdentity::kRecordSize);
+        std::memcpy(record + 8 * LootIdentity::kTransformSlot, &transform, 8);
+    }
+
+    void TestIdentityStub()
+    {
+        using namespace LootIdentity;
+        // The place in the game as machine code: call compare; then the landing pad of the harness.
+        auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 0x3000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+        CHECK(block != nullptr, "memory");
+        if (block == nullptr)
+            return;
+        std::uint8_t* const harness = block + 0x1000;
+        std::memcpy(harness, kHarness, sizeof(kHarness));
+        const std::uint8_t compare[] = { 0x39, 0x4A, 0x04, 0x0F, 0x94, 0xC0, 0xC3 };
+        std::memcpy(block + 0x200, compare, sizeof(compare));
+        std::uint8_t* const call = block + 0x105; // the operand crosses 8 aligned bytes, as in the game
+        call[0] = 0xE8;
+        std::int32_t rel = static_cast<std::int32_t>(block + 0x200 - (call + 5));
+        std::memcpy(call + 1, &rel, 4);
+        WriteLanding(call + 5, 1, harness + kHarnessCommon);
+        Site site;
+        site.recordDisp = -0x29;
+        std::memcpy(site.vanilla, call, sizeof(site.vanilla));
+        site.call = reinterpret_cast<std::uint64_t>(call) - MinimapImage::CurrentProcessImage().runtimeBase;
+
+        // The record is at rbp-29h, and rbp is the harness context.
+        alignas(16) static std::uint8_t frame[0x40 + sizeof(HarnessCtx)];
+        auto& c = *reinterpret_cast<HarnessCtx*>(frame + 0x40);
+        static std::uint8_t local[0x20];
+        const std::int64_t transform[7] = { 11ll << 32, -(22ll << 32), (33ll << 32) + 5, 1, 2, 3, 4 };
+        const std::uint32_t myId = 0x1234;
+        std::memcpy(local + 4, &myId, 4);
+        const auto run = [&](std::uint32_t id, const std::int64_t* where) {
+            PrepareCtx(c, reinterpret_cast<std::uint64_t>(call));
+            c.inGpr[1] = 0xFFFFFFFF00000000ull | id; // ecx; the upper half is not cleared
+            c.inGpr[2] = reinterpret_cast<std::uint64_t>(local);
+            std::memcpy(reinterpret_cast<std::uint8_t*>(&c) - 0x29 + 8 * kTransformSlot, &where, 8);
+            reinterpret_cast<HarnessFn>(harness)(&c);
+            CHECK(c.exitCode == 1, "back behind the call");
+            CHECK(c.outGpr[3] == c.inRbx && c.outGpr[7] == c.inRdi && c.outGpr[6] == c.inGpr[3] && c.outGpr[4] == c.frameRsp &&
+                    c.outGpr[5] == reinterpret_cast<std::uint64_t>(&c),
+                "rbx, rdi, rsi, rsp, rbp");
+            for (int r = 12; r < 16; ++r)
+                CHECK(c.outGpr[r] == c.inGpr[r - 4], "r%d", r);
+            for (int x = 6; x < 16; ++x)
+                CHECK(std::memcmp(c.outXmm[x], c.inXmm[x], 16) == 0, "xmm%d", x);
+            return static_cast<int>(c.outGpr[0] & 0xFF);
+        };
+        ResetSample();
+        Sample sample;
+        for (std::uint32_t id : { myId, myId + 1, 0u })
+            CHECK(run(id, transform) == (id == myId ? 1 : 0) && !ReadSample(sample), "the game's own answer for 0x%X", id);
+
+        char message[200] = {};
+        const InstallResult installed = Install(site, message, sizeof(message));
+        CHECK(installed == kInstalled, "installed: %s", message);
+        CHECK(call[0] == 0xE8 && std::memcmp(call + 1, site.vanilla + 1, 4) != 0 && call[5] == 0xC7, "only the operand changed");
+        CHECK(run(myId + 1, transform) == 0 && run(0, transform) == 0 && !ReadSample(sample), "another player: the same answer, no sample");
+        const std::uint32_t before = GetTickCount();
+        CHECK(run(myId, transform) == 1 && ReadSample(sample) && sample.id == myId && std::memcmp(sample.pos, transform, 24) == 0 &&
+                LootRuntime::TickAge(GetTickCount(), sample.tickMs) <= GetTickCount() - before,
+            "our player: the same answer, id and position");
+        const std::int64_t moved[3] = { 1, 2, 3 };
+        CHECK(run(myId, moved) == 1 && ReadSample(sample) && sample.pos[0] == 1 && sample.pos[2] == 3, "the newest one counts");
+        CHECK(run(myId + 1, transform) == 0 && ReadSample(sample) && sample.pos[0] == 1, "others don't change it");
+        CHECK(run(myId, nullptr) == 1 && run(myId, reinterpret_cast<const std::int64_t*>(0x10)) == 1 && ReadSample(sample) && sample.pos[0] == 1,
+            "no transform, or an unreadable one: the same answer, no new sample");
+        const std::uint32_t zero = 0;
+        std::memcpy(local + 4, &zero, 4);
+        CHECK(run(0, transform) == 1 && ReadSample(sample) && sample.id == myId, "id 0 is nobody");
+        CHECK(Install(site, message, sizeof(message)) == kInstallFailed, "a call that has other bytes now is refused");
+
+        // One writer and many readers: never half a sample.
+        {
+            std::atomic<bool> stop{ false };
+            std::atomic<int> torn{ 0 };
+            std::uint8_t record[kRecordSize];
+            std::memcpy(local + 4, &myId, 4);
+            std::vector<std::thread> threads;
+            for (int t = 0; t < 2; ++t)
+                threads.emplace_back([&] {
+                    Sample s;
+                    while (!stop.load())
+                        if (ReadSample(s) && s.pos[0] >= 1000 && (s.pos[1] != s.pos[0] || s.pos[2] != s.pos[0]))
+                            ++torn;
+                });
+            for (std::int64_t i = 1000; i < 201000; ++i)
+            {
+                const std::int64_t at[3] = { i, i, i };
+                WriteFocusRecord(record, at);
+                LootFocusCompare(myId, local, record, nullptr);
+            }
+            stop.store(true);
+            for (std::thread& t : threads)
+                t.join();
+            CHECK(torn.load() == 0 && ReadSample(sample) && sample.pos[1] == 200999, "%d torn samples", torn.load());
+        }
+        ResetSample();
+        CHECK(!ReadSample(sample), "reset");
+        VirtualFree(block, 0, MEM_RELEASE);
+    }
+
+    // The provider of the client: exactly one player, in one world.
+    void TestClientPolicy()
+    {
+        using namespace LootIdentity;
+        LootCore::MagnetCall call;
+        call.playerId = 5;
+        call.world = 3;
+        const auto ask = [&](LootCore::PlayerPolicy& out) { out = LootCore::PlayerPolicy{}; return ClientPolicy(call, out); };
+        LootCore::PlayerPolicy p;
+        g_uiOpen.store(0);
+        g_effective.store(0x5);
+        g_corpseDelayMs.store(250);
+        g_localIdentity.store(0);
+        CHECK(ask(p) == LootCore::kVanilla, "nobody is ours");
+        g_localIdentity.store(PackIdentity(3, 6));
+        CHECK(ask(p) == LootCore::kVanilla, "another player");
+        g_localIdentity.store(PackIdentity(2, 5));
+        CHECK(ask(p) == LootCore::kVanilla, "another world");
+        g_localIdentity.store(PackIdentity(3, 5));
+        CHECK(ask(p) == LootCore::kCollect && p.sessionKey == PackIdentity(3, 5) && p.rows == 0x5 && p.radius[0] == g_groundRadius.load() &&
+                p.radius[1] == g_dropsRadius.load() && p.radius[2] == g_corpseRadius.load() && p.radius[3] == g_chestRadius.load() &&
+                p.extraCorpseDelayMs == 250 && p.filter == &g_emptyList,
+            "ours, with the published wishes");
+        g_uiOpen.store(1);
+        CHECK(ask(p) == LootCore::kFilterOnly, "a window is open: only the list");
+        g_uiOpen.store(0);
+        g_effective.store(0);
+        CHECK(ask(p) == LootCore::kFilterOnly && p.filter == &g_emptyList, "all rows off: only the list");
+        LootIdentity::g_active.store(false);
+        CHECK(ask(p) == LootCore::kVanilla, "the loader switched the mod off");
+        LootIdentity::g_active.store(true);
+        call.world = call.playerId = 0;
+        g_localIdentity.store(0);
+        CHECK(ask(p) == LootCore::kVanilla, "0 matches nobody");
+    }
+
+    // Every client build we have, and the server, which has no own player.
+    void TestIdentitySite(const char* name, const std::vector<std::uint8_t>& vanilla, const MinimapImage::ImageView& base, std::uint64_t function)
+    {
+        using namespace LootIdentity;
+        Site site;
+        char message[200] = {};
+        CHECK(ResolveSite(base, site, message, sizeof(message)), "%s: %s", name, message);
+        CHECK(site.function == function && site.call == function + 0x65 && site.recordDisp == -0x29 && site.vanilla[0] == 0xE8,
+            "%s: function 0x%llX, call 0x%llX, record %d", name, site.function, site.call, site.recordDisp);
+        std::printf("%s: client_player_focus 0x%llX, compare call 0x%llX\n", name, site.function, site.call);
+        std::uint64_t idHelper = 0, compare = 0;
+        MinimapImage::DecodeRel32Call(base, site.call - 0x0A, idHelper);
+        MinimapImage::DecodeRel32Call(base, site.call, compare);
+        const std::uint64_t descriptor = LootPlan::FindNamedSystemDescriptorRva(base, "client_player_focus");
+        std::uint64_t names38 = 0;
+        CHECK(idHelper != 0 && compare != 0 && base.ReadRva(descriptor + 0x38, names38), "helpers and lists");
+        const std::uint64_t names = names38 - base.runtimeBase;
+
+        std::vector<std::uint8_t> image = vanilla;
+        MinimapImage::ImageView view = base;
+        view.bytes = image.data();
+        const auto refused = [&](const char* what, std::uint64_t rva, std::initializer_list<std::uint8_t> bytes, const char* why) {
+            Site bad;
+            std::vector<std::uint8_t> old(image.begin() + rva, image.begin() + rva + bytes.size());
+            std::copy(bytes.begin(), bytes.end(), image.begin() + rva);
+            message[0] = 0;
+            CHECK(!ResolveSite(view, bad, message, sizeof(message)) && bad.call == 0 && std::strstr(message, why) != nullptr, "%s, %s: '%s'", name, what, message);
+            std::copy(old.begin(), old.end(), image.begin() + rva);
+            CHECK(ResolveSite(view, bad, message, sizeof(message)) && bad.call == site.call, "%s: put back", name);
+        };
+        const std::uint64_t filter = site.call - 0x15;
+        refused("LocalPlayerData in slot 8", filter + 3, { 0x17 }, "slot");
+        refused("LocalPlayerData in slot 10", filter + 3, { 0x27 }, "slot");
+        int buffers = 0; // for the first entity, and for each next one
+        for (std::uint64_t at = function; at < function + 0x40; ++at)
+            if (image[at] == 0x41 && image[at + 1] == 0xB8)
+            {
+                ++buffers;
+                refused("record of 0x60 bytes", at + 2, { 0x60 }, "size");
+                refused("record moved by one slot", at + 9, { 0xCF }, "slot");
+            }
+        CHECK(buffers == 2, "%s: both places were tried (%d)", name, buffers);
+        refused("the context in another register", filter + 10, { 0xCF }, "exactly once");
+        refused("no jump behind the test", filter + 0x1D, { 0x85 }, "exactly once");
+        refused("another compare helper", compare + 2, { 0x08 }, "bodies");
+        refused("another id helper", idHelper + 2, { 0x0C }, "bodies");
+        refused("the second entry of the list is another one", names + 16, { image[names], image[names + 1], image[names + 2] }, "components");
+        std::vector<std::uint8_t> pattern(image.begin() + filter, image.begin() + filter + 0x1F);
+        std::vector<std::uint8_t> rest(image.begin() + function + 0xD0, image.begin() + function + 0xD0 + pattern.size());
+        std::copy(pattern.begin(), pattern.end(), image.begin() + function + 0xD0);
+        Site twice;
+        CHECK(!ResolveSite(view, twice, message, sizeof(message)) && std::strstr(message, "exactly once") != nullptr, "%s: the filter twice: '%s'", name, message);
+        std::copy(rest.begin(), rest.end(), image.begin() + function + 0xD0);
+    }
+
     // Layout contracts (compile time).
-    static_assert(sizeof(EmbervaleLoot::LootShared) == 256 && offsetof(EmbervaleLoot::LootShared, toggleRequests) == 72 &&
-            offsetof(EmbervaleLoot::LootShared, localPos) == 112,
-        "shared block layout");
-    static_assert(sizeof(LootInteract::HandledRecord::Body) == 12 && sizeof(LootInteract::HandledRecord::Chest) == 32, "compact records");
-    static_assert(sizeof(LootPatch::StubData) == 0x20 && offsetof(LootPatch::StubData, extActive) == LootPatch::kDataExt &&
+    static_assert(sizeof(LootInteract::HandledRecord::Body) == 24 && sizeof(LootInteract::HandledRecord::Chest) == 32, "compact records");
+    static_assert(sizeof(LootPatch::StubData) == 0x50 && offsetof(LootPatch::StubData, extActive) == LootPatch::kDataExt &&
             offsetof(LootPatch::StubData, extThread) == LootPatch::kDataThread && offsetof(LootPatch::StubData, scratchId) == LootPatch::kDataScratchId &&
             offsetof(LootPatch::StubData, scratchRange) == LootPatch::kDataScratchRange &&
-            offsetof(LootPatch::StubData, stage) == LootPatch::kDataStage && LootPatch::kDataStage == 0x14,
+            offsetof(LootPatch::StubData, stage) == LootPatch::kDataStage && LootPatch::kDataStage == 0x14 &&
+            offsetof(LootPatch::StubData, rayPlayer) == LootPatch::kDataRayPlayer && offsetof(LootPatch::StubData, rayItem) == LootPatch::kDataRayItem &&
+            offsetof(LootPatch::StubData, watched) == LootPatch::kDataWatched && offsetof(LootPatch::StubData, partial) == LootPatch::kDataPartial &&
+            offsetof(LootPatch::StubData, wholeOnly) == LootPatch::kDataWholeOnly && LootPatch::kDataWholeOnly % 4 == 0,
         "stub data layout");
 }
 
 int main(int argc, char** argv)
 {
-    std::string exePath, oldPath, dumps;
+    std::string exePath, oldPath, serverPath, dumps;
     std::vector<std::string> prevPaths; // the supported builds after kBuilds[0], in that order
+    std::vector<std::string> clientPaths; // kFocusBuilds, in that order
     const char* dumpStubs = nullptr;
     bool noExe = false;
     for (int i = 1; i < argc; ++i)
@@ -9300,6 +11586,10 @@ int main(int argc, char** argv)
             prevPaths.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--old") == 0 && i + 1 < argc)
             oldPath = argv[++i];
+        else if (std::strcmp(argv[i], "--client") == 0 && i + 1 < argc)
+            clientPaths.push_back(argv[++i]);
+        else if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc)
+            serverPath = argv[++i];
         else if (std::strcmp(argv[i], "--alc") == 0 && i + 1 < argc)
             dumps = argv[++i];
         else
@@ -9311,7 +11601,11 @@ int main(int argc, char** argv)
     constexpr std::size_t kBuildCount = sizeof(kBuilds) / sizeof(kBuilds[0]);
     CHECK(prevPaths.size() < kBuildCount, "%zu --prev, but only %zu previous builds are supported", prevPaths.size(), kBuildCount - 1);
     if (withExes && exePath.empty() && prevPaths.empty() && oldPath.empty())
-        std::printf("no exe copies given: a release run needs all four; only --no-exe runs without them\n");
+        std::printf("no exe copies given: a release run needs all seven; only --no-exe runs without them\n");
+
+    LootRuntime::g_policy = &LootIdentity::ClientPolicy;
+    LootIdentity::g_active.store(true);
+    LootIdentity::g_filter.store([] { return g_itemList; });
 
     TestTables();
     TestAdmission();
@@ -9327,10 +11621,15 @@ int main(int argc, char** argv)
     TestWorldTracker();
     TestResultTable();
     TestSettings();
+    TestSettingsPage();
+    TestSettingsVersions();
     TestToggles();
     TestInteractPass();
     TestBodies();
     TestPassRules();
+    TestCorpseTraces();
+    TestNoSecondLoot();
+    TestSourceFilter();
     TestPlacedCorpses();
     TestChests();
     TestMovedChests();
@@ -9358,6 +11657,7 @@ int main(int argc, char** argv)
             if (!LoadExe(what.c_str(), paths[i], b.sha256, copy, copyView))
                 continue;
             TestPlan(b, copyView);
+            TestIdentitySite(what.c_str(), copy, copyView, b.shift != 0 ? 0x2B8010 : 0x2B7EE0);
             TestConflict(b, copy, copyView);
             TestLayoutDrift(b, copy, copyView);
             if (i != 0)
@@ -9375,6 +11675,25 @@ int main(int argc, char** argv)
             LootPlan::ResolvePlan(view, plan);
         }
         const bool haveOld = LoadExe("old exe", oldPath, kOldExe, oldImage, oldView);
+        if (haveOld)
+            TestIdentitySite("old exe", oldImage, oldView, 0x2B5120);
+        {
+            std::vector<std::uint8_t> copy;
+            MinimapImage::ImageView copyView;
+            clientPaths.resize(sizeof(kFocusBuilds) / sizeof(kFocusBuilds[0]));
+            for (std::size_t i = 0; i < clientPaths.size(); ++i)
+            {
+                const std::string what = std::string("exe ") + kFocusBuilds[i].name;
+                if (LoadExe(what.c_str(), clientPaths[i], kFocusBuilds[i].sha256, copy, copyView))
+                    TestIdentitySite(what.c_str(), copy, copyView, kFocusBuilds[i].function);
+            }
+            LootIdentity::Site site;
+            char message[200] = {};
+            if (LoadExe("server exe 27410447", serverPath, kServerExe, copy, copyView))
+                CHECK(!LootIdentity::ResolveSite(copyView, site, message, sizeof(message)) && site.call == 0 &&
+                        std::strcmp(message, "system client_player_focus not found") == 0,
+                    "the server has no own player: '%s'", message);
+        }
         if (haveNew && haveOld)
         {
             if (dumps.empty())
@@ -9391,6 +11710,14 @@ int main(int argc, char** argv)
     TestCollectGate();
     TestDropCapOrder();
     TestLooseTries(plan);
+    TestLooseFilter(plan);
+    TestStacks(plan);
+    TestShelfRays(plan);
+    TestInput(plan);
+    TestTwoPlayersLoose(plan);
+    TestTwoPlayersPass();
+    TestClientPolicy();
+    TestIdentityStub();
     TestThreadFreeze();
 
     if (!withExes)
