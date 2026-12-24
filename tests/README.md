@@ -8,7 +8,7 @@ an "x64 Native Tools Command Prompt for VS 2022" in the repository root:
 
 ```bat
 mkdir build\tests
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tests\loot_core_test.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp /Fe:build\tests\loot_core_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tests\loot_core_test.cpp tests\stubs\settings_v1.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp src\loot\loot_identity.cpp src\loot\loot_engine.cpp /Fe:build\tests\loot_core_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe
 build\tests\loot_core_test.exe --no-exe
 build\tests\plan_check.exe "<Enshrouded folder>\enshrouded.exe"
@@ -19,21 +19,24 @@ build\tests\plan_check.exe "<Enshrouded folder>\enshrouded.exe"
 `docs/loot-menu.md` 2.7 and 9.x. Run it from the repository root: it reads
 `tools\lootdata\chest_components.tsv`.
 
-**Without exe copies (`--no-exe`)**: about 52,800 checks in under a minute. It covers the
+**Without exe copies (`--no-exe`)**: about 53,000 checks in under a minute. It covers the
 GUID tables and the forbidden-name rules, the settings file (defaults, clamping, atomic
-write, hot reload), the toggle protocol with the minimap's menu, the row reasons, the mode
-machine (solo, host, remote client) and the local-player rule, the loose-item classifier,
-the corpse, plant and chest state machines, the stubs (golden bytes, and a machine-code
-harness that executes them) and the frozen site write (`ThreadFreeze` with machine-code
-threads of the test process). It says that this run is not enough for a release.
+write, hot reload, other people's keys, and what the parser of 1.0.0 reads from it), the
+toggle protocol with the menu, the row reasons, the mode machine (solo, host, remote client)
+and the local-player rule, the loose-item classifier, the corpse, plant and chest state
+machines, the interact key and the game's own option, two players with different rules, the
+stubs (golden bytes, and a machine-code harness that executes them, the stub of the own
+player included) and the frozen site write (`ThreadFreeze` with machine-code threads of the
+test process). It says that this run is not enough for a release.
 
-**With exe copies**: the full run (about 68,000 checks) also checks the plan (every site,
-helper and record offset), the conflict and drift tests and the old build on which nothing
-may resolve. It needs four copies of `enshrouded.exe`, checked by SHA256 (it fails if one
-is missing or wrong):
+**With exe copies**: the full run also checks the plan (every site, helper and record
+offset), the conflict and drift tests, the old build on which nothing may resolve, and the
+place in `client_player_focus` that tells who the own player is (found in every client,
+refused after small changes, not in the server). It needs seven files, checked by SHA256 (it
+fails if one is missing or wrong):
 
 ```bat
-build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636> --old <exe of 26430625> [--alc <folder>]
+build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636> --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447> --server <enshrouded_server.exe of 27410447> [--alc <folder>]
 ```
 
 | Build | Size | SHA256 |
@@ -42,11 +45,18 @@ build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev
 | 27063612 (first `--prev`) | 35,728,456 | `20f1d447dffba3f027295ce8923296305b3ca7cd3db7e582c6030b958c306e9d` |
 | 27054636 (second `--prev`) | 35,723,336 | `9dc2f50dbc4e1734e75bdfc1f76cba141e5013529fa2b6b3f1af04398470253c` |
 | 26430625 (`--old`, nothing may resolve) | 35,476,040 | `5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77` |
+| 27234833 (first `--client`) | 35,728,968 | `598f0973a2bc5752f0e9ce1f70a5fccbe1387f9b9a0a19100b8aa80dabdf21d6` |
+| 27410447 (second `--client`) | 35,510,216 | `189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478` |
+| 27410447 (`--server`) | 22,924,232 | `8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427` |
 
 `--alc <folder>` points to AutolootCoop's live patch bytes (`rva_*.bin`) for the old exe.
 The game files are not part of this repository and must never be committed: get them
 from your own Steam installation (Steam keeps only the current build, so older copies
 have to be saved before an update).
+
+`tests/stubs/ui_stub.cpp` stands in for the menu while `src/menu/loot_ui.cpp` does not exist
+(`loot_mod.vcxproj` picks one of the two). `tests/stubs/settings_v1.*` is the settings parser
+as it was released in 1.0.0. Do not change it.
 
 ## `plan_check`
 

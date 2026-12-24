@@ -19,6 +19,10 @@ mod. Paths in these notes that are not in this repository belong to that project
 them were internal notes and were not published. `docs/loot-install.md` is now the
 [README](../README.md).
 
+**Since 2.0.0 there is only one DLL.** The menu is part of this mod, and the shared-memory
+block (section 1.4) and its header are gone. Section 9.18 says what replaced them. The text
+before it describes 1.0.0 where it talks about two DLLs.
+
 This replaces AutolootCoop 1.6.0, which collects everything while you just walk
 around. The goal: four switches that work live in
 game, without a restart:
@@ -3839,3 +3843,27 @@ without any of the four exe copies, as before.
 - The minimap tests and the GPU tests: `docs/minimap-build-27054636.md` 10.
 
 Everything in 6.4 is still open, now on 27093864.
+
+### 9.18 One DLL, and an engine without its own player (2.0.0)
+
+- **Engine.** `src/loot/loot_engine.h` is the border. The engine knows no settings file, no
+  menu and no own player. For each server call of the magnet it asks a policy function what
+  this player may collect: `kVanilla`, `kFilterOnly` or `kCollect`. The function is asked again
+  right before every event, so a change also stops what is already planned.
+- **State per player.** Up to 16 entries, each with its own repeat filter, tracked sources and
+  results. The session key separates accounts that get the same entity id one after the other.
+  The record of handled sources is shared, and a source belongs to the player who sent the
+  first event. The limit of two events per game tick is for all players together.
+- **Own player.** `client_player_focus` compares each player with `LocalPlayerData`. The mod
+  replaces the target of that one call (function +0x65). Its stub hands over the record, and
+  the C++ function gives the game's own answer and keeps the id and the position. The site is
+  only used when the declared components, both record sizes, both buffers, the slot and the
+  helper bodies are as expected. This replaces the sample from the minimap (section 1.4).
+- **Two calls at once** were never seen. If it happens, nothing is extended any more.
+- **Interact key.** The magnet's second argument is not used for it, because the game's option
+  sets it without a key. The mod asks for action 8, as the game does. While the key is held,
+  loose items are the game's own work. If the key can't be read, it counts as held.
+- **Settings.** The file keeps the keys of 1.0.0, so 1.0.0 can still read it (it reads at most
+  8 KB). A save changes only our keys. A damaged file is kept once as `.bad`.
+
+Not tried in the game yet.

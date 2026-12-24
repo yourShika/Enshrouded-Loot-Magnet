@@ -13,16 +13,16 @@
     6. dist\Enshrouded-Loot-Magnet-v<Version>.zip, and the SHA256 of the zip and the DLL in
        dist\Enshrouded-Loot-Magnet-v<Version>.sha256.txt
 
-.PARAMETER Version      Version for the zip name (default 1.0.0).
+.PARAMETER Version      Version for the zip name (default: the one in assets\loot_mod\mod.json).
 .PARAMETER SkipTests    Build and pack only.
 .PARAMETER NoZip        Do not pack.
 .PARAMETER LowPriority  Build with one core at idle priority (for example while the game runs).
-.PARAMETER ExeArgs      Arguments for loot_core_test instead of --no-exe (the four exe copies).
+.PARAMETER ExeArgs      Arguments for loot_core_test instead of --no-exe (the seven exe copies).
 .PARAMETER GameExe      Optional: run tools\plan_check.exe against this enshrouded.exe (read only).
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "",
     [switch]$SkipTests,
     [switch]$NoZip,
     [switch]$LowPriority,
@@ -33,6 +33,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
+if (-not $Version) { $Version = (Get-Content -Raw -Encoding UTF8 assets\loot_mod\mod.json | ConvertFrom-Json).version }
 
 function Find-VisualStudio {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
@@ -96,7 +97,9 @@ if (-not $SkipTests) {
     $tests = Join-Path $root "build\tests"
     New-Item -ItemType Directory -Force $tests | Out-Null
     $common = "/nologo /O2 /EHsc /W4 /std:c++17 /I src /I include"
-    $core = "cl $common /Fo:build\tests\ tests\loot_core_test.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp /Fe:build\tests\loot_core_test.exe"
+    $sources = @("tests\loot_core_test.cpp", "tests\stubs\settings_v1.cpp")
+    $sources += "plan", "magnet", "interact", "settings", "patch", "mode", "identity", "engine" | ForEach-Object { "src\loot\loot_$_.cpp" }
+    $core = "cl $common /Fo:build\tests\ $($sources -join ' ') /Fe:build\tests\loot_core_test.exe"
     $plan = "cl $common /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe"
     Invoke-Checked "cl loot_core_test" { cmd /c "`"$vcvars`" >nul && $core" }
     Invoke-Checked "cl plan_check" { cmd /c "`"$vcvars`" >nul && $plan" }

@@ -75,11 +75,13 @@ namespace LootIdentity
         if (!MinimapImage::IsFunctionStartRva(image, function))
             return Refuse(message, messageSize, "client_player_focus is not a function start");
         // The same code is in other systems too, so only inside this function.
-        std::uint64_t filter[2] = {}, record[2] = {};
+        std::uint64_t filter[2] = {}, record[2] = {}, next[2] = {};
         if (MinimapImage::FindPatternRvas(image, function, 0x100,
                 "48 8B 5D ?? 48 8D 55 ?? 48 8B CE E8 ?? ?? ?? ?? 48 8B D3 8B 08 E8 ?? ?? ?? ?? 84 C0 0F 84", filter, 2) != 1)
             return Refuse(message, messageSize, "the player filter is not there exactly once");
-        if (MinimapImage::FindPatternRvas(image, function, 0x40, "41 B8 ?? ?? ?? ?? 48 8D 55 ?? 48 8B F1 E8", record, 2) != 1)
+        // Set up once, and filled again for each entity: both calls get the size and the buffer.
+        if (MinimapImage::FindPatternRvas(image, function, 0x40, "41 B8 ?? ?? ?? ?? 48 8D 55 ?? 48 8B F1 E8", record, 2) != 1 ||
+            MinimapImage::FindPatternRvas(image, function, 0x40, "41 B8 ?? ?? ?? ?? 48 8D 55 ?? 48 8B CE E8", next, 2) != 1)
             return Refuse(message, messageSize, "the record buffer is not there exactly once");
         if (!BodyAt(image, filter[0] + 0x0B, LocalPlayerLayout::kEntityIdBody) ||
             !BodyAt(image, filter[0] + 0x15, LocalPlayerLayout::kCompareBody))
@@ -89,12 +91,13 @@ namespace LootIdentity
             std::strcmp(transform, "RenderTransform") != 0 ||
             !LootPlan::DescriptorName(image, descriptor, 0x98, 0, local, sizeof(local)) || std::strcmp(local, "LocalPlayerData") != 0)
             return Refuse(message, messageSize, "client_player_focus declares other components");
-        std::uint32_t recordSize = 0;
-        std::int8_t recordDisp = 0, localDisp = 0;
+        std::uint32_t recordSize = 0, nextSize = 0;
+        std::int8_t recordDisp = 0, nextDisp = 0, localDisp = 0;
         if (!image.ReadRva(record[0] + 2, recordSize) || !image.ReadRva(record[0] + 9, recordDisp) ||
-            !image.ReadRva(filter[0] + 3, localDisp) || recordSize != kRecordSize)
+            !image.ReadRva(next[0] + 2, nextSize) || !image.ReadRva(next[0] + 9, nextDisp) ||
+            !image.ReadRva(filter[0] + 3, localDisp) || recordSize != kRecordSize || nextSize != kRecordSize)
             return Refuse(message, messageSize, "the record has another size");
-        if (localDisp - recordDisp != static_cast<int>(8 * kLocalPlayerSlot))
+        if (nextDisp != recordDisp || localDisp - recordDisp != static_cast<int>(8 * kLocalPlayerSlot))
             return Refuse(message, messageSize, "LocalPlayerData is in another record slot");
         const std::uint8_t* call = image.At(filter[0] + 0x15, sizeof(site.vanilla));
         std::memcpy(site.vanilla, call, sizeof(site.vanilla));

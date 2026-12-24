@@ -7,9 +7,9 @@
 //      /Fe:build\tests\loot_core_test.exe
 // Run:
 //   build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636>
-//      --old <exe of 26430625> --current <exe of 27410447> --server <enshrouded_server.exe of 27410447>
-//      [--alc <folder>]
-// All six copies are needed (checked by SHA256): if one is missing or wrong, the run fails. The
+//      --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447>
+//      --server <enshrouded_server.exe of 27410447> [--alc <folder>]
+// All seven copies are needed (checked by SHA256): if one is missing or wrong, the run fails. The
 // two --prev are taken in this order. Every supported build gets the same tests (kBuilds); the old
 // one must resolve nothing. Only with
 // --no-exe (and no path) are the parts that need them skipped, and the run says that this is not
@@ -85,8 +85,14 @@ namespace
 
     // The exe copies: the supported builds (kBuilds), and 26430625, where nothing may resolve.
     const char* kOldExe = "5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77";
-    // Only for the site of our own player: the client and the server of build 27410447.
-    const char* kCurrentExe = "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478";
+    // Only for the site of our own player: two later clients, and the server of build 27410447.
+    const struct FocusBuild
+    {
+        const char* name;
+        const char* sha256;
+        std::uint64_t function; // client_player_focus
+    } kFocusBuilds[] = { { "27234833", "598f0973a2bc5752f0e9ce1f70a5fccbe1387f9b9a0a19100b8aa80dabdf21d6", 0x2B8100 },
+        { "27410447", "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478", 0x2B8100 } };
     const char* kServerExe = "8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427";
 
     // What differs between the supported builds. The hotfix 27063612 left the code below 0x816700
@@ -10156,6 +10162,7 @@ namespace
             Site bad;
             std::vector<std::uint8_t> old(image.begin() + rva, image.begin() + rva + bytes.size());
             std::copy(bytes.begin(), bytes.end(), image.begin() + rva);
+            message[0] = 0;
             CHECK(!ResolveSite(view, bad, message, sizeof(message)) && bad.call == 0 && std::strstr(message, why) != nullptr, "%s, %s: '%s'", name, what, message);
             std::copy(old.begin(), old.end(), image.begin() + rva);
             CHECK(ResolveSite(view, bad, message, sizeof(message)) && bad.call == site.call, "%s: put back", name);
@@ -10163,12 +10170,15 @@ namespace
         const std::uint64_t filter = site.call - 0x15;
         refused("LocalPlayerData in slot 8", filter + 3, { 0x17 }, "slot");
         refused("LocalPlayerData in slot 10", filter + 3, { 0x27 }, "slot");
+        int buffers = 0; // for the first entity, and for each next one
         for (std::uint64_t at = function; at < function + 0x40; ++at)
             if (image[at] == 0x41 && image[at + 1] == 0xB8)
             {
+                ++buffers;
                 refused("record of 0x60 bytes", at + 2, { 0x60 }, "size");
                 refused("record moved by one slot", at + 9, { 0xCF }, "slot");
             }
+        CHECK(buffers == 2, "%s: both places were tried (%d)", name, buffers);
         refused("the context in another register", filter + 10, { 0xCF }, "exactly once");
         refused("no jump behind the test", filter + 0x1D, { 0x85 }, "exactly once");
         refused("another compare helper", compare + 2, { 0x08 }, "bodies");
@@ -10193,8 +10203,9 @@ namespace
 
 int main(int argc, char** argv)
 {
-    std::string exePath, oldPath, currentPath, serverPath, dumps;
+    std::string exePath, oldPath, serverPath, dumps;
     std::vector<std::string> prevPaths; // the supported builds after kBuilds[0], in that order
+    std::vector<std::string> clientPaths; // kFocusBuilds, in that order
     const char* dumpStubs = nullptr;
     bool noExe = false;
     for (int i = 1; i < argc; ++i)
@@ -10207,8 +10218,8 @@ int main(int argc, char** argv)
             prevPaths.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--old") == 0 && i + 1 < argc)
             oldPath = argv[++i];
-        else if (std::strcmp(argv[i], "--current") == 0 && i + 1 < argc)
-            currentPath = argv[++i];
+        else if (std::strcmp(argv[i], "--client") == 0 && i + 1 < argc)
+            clientPaths.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc)
             serverPath = argv[++i];
         else if (std::strcmp(argv[i], "--alc") == 0 && i + 1 < argc)
@@ -10222,7 +10233,7 @@ int main(int argc, char** argv)
     constexpr std::size_t kBuildCount = sizeof(kBuilds) / sizeof(kBuilds[0]);
     CHECK(prevPaths.size() < kBuildCount, "%zu --prev, but only %zu previous builds are supported", prevPaths.size(), kBuildCount - 1);
     if (withExes && exePath.empty() && prevPaths.empty() && oldPath.empty())
-        std::printf("no exe copies given: a release run needs all six; only --no-exe runs without them\n");
+        std::printf("no exe copies given: a release run needs all seven; only --no-exe runs without them\n");
 
     LootRuntime::g_policy = &LootIdentity::ClientPolicy;
     LootIdentity::g_filter.store([] { return g_itemList; });
@@ -10296,8 +10307,13 @@ int main(int argc, char** argv)
         {
             std::vector<std::uint8_t> copy;
             MinimapImage::ImageView copyView;
-            if (LoadExe("exe 27410447", currentPath, kCurrentExe, copy, copyView))
-                TestIdentitySite("exe 27410447", copy, copyView, 0x2B8100);
+            clientPaths.resize(sizeof(kFocusBuilds) / sizeof(kFocusBuilds[0]));
+            for (std::size_t i = 0; i < clientPaths.size(); ++i)
+            {
+                const std::string what = std::string("exe ") + kFocusBuilds[i].name;
+                if (LoadExe(what.c_str(), clientPaths[i], kFocusBuilds[i].sha256, copy, copyView))
+                    TestIdentitySite(what.c_str(), copy, copyView, kFocusBuilds[i].function);
+            }
             LootIdentity::Site site;
             char message[200] = {};
             if (LoadExe("server exe 27410447", serverPath, kServerExe, copy, copyView))
