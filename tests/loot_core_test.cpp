@@ -9,7 +9,7 @@
 // Run:
 //   build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636>
 //      --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447>
-//      --server <enshrouded_server.exe of 27410447> [--alc <folder>]
+//      --server <enshrouded_server.exe of 27410843> [--alc <folder>]
 // All seven copies are needed (checked by SHA256): if one is missing or wrong, the run fails. The
 // two --prev are taken in this order. Every supported build gets the same tests (kBuilds); the old
 // one must resolve nothing. Only with
@@ -87,7 +87,7 @@ namespace
 
     // The exe copies: the supported builds (kBuilds), and 26430625, where nothing may resolve.
     const char* kOldExe = "5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77";
-    // Only for the site of our own player: two later clients, and the server of build 27410447.
+    // Only for the site of our own player: two later clients, and the server of build 27410843.
     const struct FocusBuild
     {
         const char* name;
@@ -11833,9 +11833,9 @@ int main(int argc, char** argv)
             }
             LootIdentity::Site site;
             char message[200] = {};
-            if (LoadExe("server exe 27410447", serverPath, kServerExe, copy, copyView))
+            if (LoadExe("server exe 27410843", serverPath, kServerExe, copy, copyView))
             {
-                TestHelperEntries("server exe 27410447", copy, copyView);
+                TestHelperEntries("server exe 27410843", copy, copyView);
                 CHECK(!LootIdentity::ResolveSite(copyView, site, message, sizeof(message)) && site.call == 0 &&
                         std::strcmp(message, "system client_player_focus not found") == 0,
                     "the server has no own player: '%s'", message);

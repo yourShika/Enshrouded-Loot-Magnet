@@ -297,7 +297,7 @@ namespace LootPlan
         // What the functions of the game look like that the mod calls or relies on. The sites only prove
         // that the magnet calls them, not that they still do the same. Whole functions, or for long ones
         // the first 0x3C to 0x4D bytes, with wildcards for the addresses in them; identical in the
-        // clients 27054636, 27063612 and 27410447 and in the server 27410447.
+        // clients 27054636, 27063612 and 27410447 and in the server 27410843.
         struct HelperCode
         {
             const char* name;                           // for the log

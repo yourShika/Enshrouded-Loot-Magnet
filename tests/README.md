@@ -60,7 +60,7 @@ refused after small changes, not in the server). It needs seven files, checked b
 fails if one is missing or wrong):
 
 ```bat
-build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636> --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447> --server <enshrouded_server.exe of 27410447> [--alc <folder>]
+build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636> --old <exe of 26430625> --client <exe of 27234833> --client <exe of 27410447> --server <enshrouded_server.exe of 27410843> [--alc <folder>]
 ```
 
 | Build | Size | SHA256 |
@@ -71,7 +71,7 @@ build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev
 | 26430625 (`--old`, nothing may resolve) | 35,476,040 | `5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77` |
 | 27234833 (first `--client`) | 35,728,968 | `598f0973a2bc5752f0e9ce1f70a5fccbe1387f9b9a0a19100b8aa80dabdf21d6` |
 | 27410447 (second `--client`) | 35,510,216 | `189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add8478` |
-| 27410447 (`--server`) | 22,924,232 | `8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427` |
+| 27410843 (`--server`) | 22,924,232 | `8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427` |
 
 `--alc <folder>` points to AutolootCoop's live patch bytes (`rva_*.bin`) for the old exe.
 The game files are not part of this repository and must never be committed: get them
@@ -119,4 +119,5 @@ decompressed chunks of the game's `enshrouded.kfc_resources`; see the header of 
 
 `build-release.ps1` also loads the finished `loot_mod.dll` with `version_check`, which starts
 nothing, and compares the version it reports with `assets\loot_mod\mod.json`. Then it runs every
-`tests\*-tests.ps1` (menu side, server).
+`tests\*-tests.ps1`: the menu side and the mod as a whole (`ui-tests.ps1`), the server, and which exe
+tests `build-release.ps1` itself runs and reports (`release-script-tests.ps1`).
