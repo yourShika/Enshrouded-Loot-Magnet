@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Enshrouded Loot Magnet Server (loot_server.dll): the engine of src\loot with the rules of
+     src\server. Nothing of the menu, no Vulkan, no window: it imports only KERNEL32, so it runs on a
+     server without a desktop and without the C++ runtime. docs/server.md.
+     Output: build\x64\Release\server\loot_server.dll. -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{8E1F2C64-3B0D-4C59-9A67-52D7A1B4E0C3}</ProjectGuid>
+    <RootNamespace>loot_server</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <VcpkgEnabled>false</VcpkgEnabled>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <!-- The version has one source: mod.json. -->
+    <LootModJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\assets\loot_mod\mod.json'))</LootModJson>
+    <LootVersion>$([System.Text.RegularExpressions.Regex]::Match($(LootModJson), '"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value)</LootVersion>
+    <LootVersionDefines>LOOT_MOD_VERSION=$(LootVersion);LOOT_MOD_VERSION_NUMBERS=$(LootVersion.Replace('.', ',')),0</LootVersionDefines>
+    <IncludePath>$(MSBuildProjectDirectory);$(MSBuildProjectDirectory)\src;$(IncludePath)</IncludePath>
+    <OutDir>$(MSBuildProjectDirectory)\build\x64\Release\server\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\obj-server\</IntDir>
+    <TargetName>loot_server</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>$(LootVersionDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableUAC>false</EnableUAC>
+      <AdditionalDependencies>kernel32.lib</AdditionalDependencies>
+      <!-- Store only the PDB file name in the DLL, not the build folder. -->
+      <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <!-- Of src\loot only the engine: loot_mod, loot_identity, loot_settings and loot_mode belong to the
+       client with its menu. -->
+  <ItemGroup>
+    <ClInclude Include="sdk\esl_sdk.h;src\rework\exe_image.h;src\server\*.h" />
+    <ClInclude Include="src\loot\loot_engine.h;src\loot\loot_interact.h;src\loot\loot_magnet.h;src\loot\loot_patch.h;src\loot\loot_plan.h" />
+    <ClInclude Include="src\loot\item_filter.h;src\loot\loot_tables.h;src\loot\player_policy.h" />
+    <ClCompile Include="src\server\*.cpp" />
+    <ClCompile Include="src\loot\loot_engine.cpp;src\loot\loot_interact.cpp;src\loot\loot_magnet.cpp;src\loot\loot_patch.cpp;src\loot\loot_plan.cpp" />
+    <ResourceCompile Include="src\server\loot_server.rc" />
+    <None Include="assets\loot_mod\mod.json" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>
