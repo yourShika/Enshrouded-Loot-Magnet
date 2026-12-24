@@ -1,8 +1,8 @@
 #pragma once
 
 // A Vulkan device without a GPU. It counts every call, keeps every object, checks the rules the
-// overlay depends on (semaphores, fences, command buffers, lifetimes), and can make any function fail,
-// crash or be missing.
+// overlay depends on (semaphores, fences, command buffers, lifetimes, the layout of a sampled image), and
+// can make any function fail, crash or be missing.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,7 +44,17 @@ namespace FakeVk
         bool signaled = false;                       // semaphores and fences
         bool pending = false;                        // fences and command buffers: the GPU still uses it
         std::vector<char> bytes;                     // memory
-        std::vector<void*> held;                     // fences: the command buffers of the submit
+        std::vector<void*> held;                     // fences: the command buffers of the submit; views: the image
+        std::uint32_t layout = VK_IMAGE_LAYOUT_UNDEFINED;   // images: after everything submitted so far
+    };
+
+    // What a command buffer does to images. It counts only when it is submitted.
+    struct Recording
+    {
+        std::vector<VkImageMemoryBarrier> barriers;
+        int copies = 0;
+        void* set = nullptr;                         // bound descriptor set
+        std::vector<void*> sampled;                  // images that a draw reads
     };
 
     struct Device
@@ -58,10 +68,15 @@ namespace FakeVk
         int injectFn = -1;
         bool gpuBusy = false;                        // submits do not finish
         std::uint32_t swapchainImages = 3;
-        std::vector<VkSubmitInfo> submits;           // plain fields only
-        std::vector<std::vector<void*>> submitWaits;
+        struct Submit { std::vector<void*> waits; void* signal; };
+        std::vector<Submit> submits;
         std::uint32_t poolFamily = 0;
         VkAttachmentDescription attachment;
+        std::map<void*, Recording> recordings;       // by command buffer
+        std::map<void*, void*> setImages;            // descriptor set -> image
+        int submittedCopies = 0;
+        int hookFn = -1;                             // the next call of this function runs `hook` once
+        void (*hook)() = nullptr;
 
         void Violation(const std::string& text) { violations.push_back(text); }
 
@@ -129,6 +144,11 @@ namespace FakeVk
     {
         ++g_device.counts[fn];
         ++g_device.calls;
+        if (g_device.hookFn == fn)
+        {
+            g_device.hookFn = -1;
+            g_device.hook();
+        }
         if (g_device.injectFn != fn)
             return true;
         if (g_device.inject == Inject::Crash)
@@ -156,6 +176,8 @@ namespace FakeVk
             g_device.attachment = *info->pAttachments;
         if constexpr (F == kAllocateMemory)
             g_device.live[*out].bytes.resize(static_cast<std::size_t>(info->allocationSize));
+        if constexpr (F == kCreateImageView)
+            g_device.live[*out].held = { info->image };
         if constexpr (F == kCreateFramebuffer)
             g_device.Get(*info->pAttachments, kCreateImageView, "vkCreateFramebuffer");
         return VK_SUCCESS;
@@ -190,7 +212,37 @@ namespace FakeVk
     }
     inline std::int32_t Behave(Tag<kAllocateDescriptorSets>, void*, const VkDescriptorSetAllocateInfo*, void** out)
     {
-        *out = reinterpret_cast<void*>(0x55);
+        *out = reinterpret_cast<void*>(g_device.nextHandle += 16);
+        return VK_SUCCESS;
+    }
+    inline std::int32_t Behave(Tag<kUpdateDescriptorSets>, void*, std::uint32_t count, const VkWriteDescriptorSet* writes, std::uint32_t, const void*)
+    {
+        for (std::uint32_t i = 0; i < count; ++i)
+            if (const Object* const view = g_device.Get(writes[i].pImageInfo->imageView, kCreateImageView, "vkUpdateDescriptorSets"))
+                g_device.setImages[writes[i].dstSet] = view->held[0];
+        return VK_SUCCESS;
+    }
+    inline std::int32_t Behave(Tag<kCmdPipelineBarrier>, void* cmd, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const void*, std::uint32_t,
+        const VkBufferMemoryBarrier*, std::uint32_t count, const VkImageMemoryBarrier* barriers)
+    {
+        std::vector<VkImageMemoryBarrier>& known = g_device.recordings[cmd].barriers;
+        known.insert(known.end(), barriers, barriers + count);
+        return VK_SUCCESS;
+    }
+    inline std::int32_t Behave(Tag<kCmdCopyBufferToImage>, void* cmd, void*, void*, std::uint32_t, std::uint32_t, const VkBufferImageCopy*)
+    {
+        ++g_device.recordings[cmd].copies;
+        return VK_SUCCESS;
+    }
+    inline std::int32_t Behave(Tag<kCmdBindDescriptorSets>, void* cmd, std::uint32_t, void*, std::uint32_t, std::uint32_t, void* const* sets, std::uint32_t, const std::uint32_t*)
+    {
+        g_device.recordings[cmd].set = sets[0];
+        return VK_SUCCESS;
+    }
+    inline std::int32_t Behave(Tag<kCmdDraw>, void* cmd, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
+    {
+        Recording& recording = g_device.recordings[cmd];
+        recording.sampled.push_back(g_device.setImages[recording.set]);
         return VK_SUCCESS;
     }
     inline std::int32_t Behave(Tag<kAllocateCommandBuffers>, void*, const VkCommandBufferAllocateInfo* info, void** out)
@@ -206,6 +258,7 @@ namespace FakeVk
                 for (void* held : entry.second.held)
                     if (held == cmd)
                         g_device.Violation("vkBeginCommandBuffer: the GPU still uses it");
+        g_device.recordings[cmd] = Recording{};
         return VK_SUCCESS;
     }
     inline std::int32_t Behave(Tag<kGetFenceStatus>, void*, void* fence)
@@ -265,8 +318,22 @@ namespace FakeVk
             object->pending = g_device.gpuBusy;
             object->signaled = !g_device.gpuBusy;
         }
-        g_device.submits.push_back(*info);
-        g_device.submitWaits.push_back(waits);
+        const Recording& recording = g_device.recordings[info->pCommandBuffers[0]];
+        for (const VkImageMemoryBarrier& barrier : recording.barriers)
+            if (Object* const image = g_device.Get(barrier.image, kCreateImage, "vkCmdPipelineBarrier"))
+            {
+                if (barrier.oldLayout != VK_IMAGE_LAYOUT_UNDEFINED && barrier.oldLayout != image->layout)
+                    g_device.Violation("vkCmdPipelineBarrier: the image is not in the old layout");
+                image->layout = barrier.newLayout;
+            }
+        for (void* sampled : recording.sampled)
+            if (const Object* const image = g_device.Get(sampled, kCreateImage, "vkCmdDraw"); image != nullptr && image->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                g_device.Violation("vkCmdDraw: samples an image that was never written");
+                break;
+            }
+        g_device.submittedCopies += recording.copies;
+        g_device.submits.push_back({ waits, signal });
         return VK_SUCCESS;
     }
     inline std::int32_t Behave(Tag<kGetSwapchainImagesKHR>, void*, void*, std::uint32_t* count, void** images)

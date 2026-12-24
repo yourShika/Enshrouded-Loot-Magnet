@@ -48,9 +48,13 @@ namespace LootOverlay
         std::vector<Swapchain> g_swapchains;                // newest last
         std::uint32_t g_generation = 0;
         std::uint32_t g_failedGeneration = 0;               // nothing is drawn while this is the newest one
-        void* g_memoryDevice = nullptr;
-        std::uint32_t g_deviceEpoch = 0;                    // ++ per reported device
-        VkPhysicalDeviceMemoryProperties g_memoryProperties;
+        struct Device
+        {
+            void* handle = nullptr;
+            std::uint32_t epoch = 0;                        // ++ with every report: a new device can get the handle of a dead one
+            VkPhysicalDeviceMemoryProperties memoryProperties;
+        };
+        std::vector<Device> g_devices;                      // nobody reports the end of a device
         std::vector<std::string> g_pendingLog;
 
         void RememberSwapchain(void* device, const VkSwapchainCreateInfoKHR& info, void* handle)
@@ -67,7 +71,7 @@ namespace LootOverlay
             std::lock_guard<std::mutex> lock(g_recordMutex);
             record.generation = ++g_generation;
             g_swapchains.erase(std::remove_if(g_swapchains.begin(), g_swapchains.end(), [&](const Swapchain& known) {
-                return known.handle == handle || known.handle == info.oldSwapchain || known.device != device;
+                return known.handle == handle || known.handle == info.oldSwapchain;
             }), g_swapchains.end());
             g_swapchains.push_back(std::move(record));
         }
@@ -94,6 +98,28 @@ namespace LootOverlay
             return false;
         }
 
+        void RememberDevice(void* handle, const VkPhysicalDeviceMemoryProperties& memoryProperties)
+        {
+            std::lock_guard<std::mutex> lock(g_recordMutex);
+            auto known = std::find_if(g_devices.begin(), g_devices.end(), [&](const Device& device) { return device.handle == handle; });
+            if (known == g_devices.end())
+                known = g_devices.insert(known, Device{ handle, 0, {} });
+            ++known->epoch;
+            known->memoryProperties = memoryProperties;
+        }
+
+        // Epoch 0 and no memory properties for a device the layer did not report.
+        Device FindDevice(void* handle)
+        {
+            std::lock_guard<std::mutex> lock(g_recordMutex);
+            for (const Device& known : g_devices)
+                if (known.handle == handle)
+                    return known;
+            Device unknown;
+            unknown.handle = handle;
+            return unknown;
+        }
+
         // ---------------------------------------------------------------- renderer (present thread)
 
         struct Renderer
@@ -112,10 +138,11 @@ namespace LootOverlay
             LootGpu::MenuRenderer menu;
             LootMenu::MenuFrame frame;
             std::uint32_t width = 0, height = 0;
+            bool failed = false;                            // a call on it failed: build a new one
         };
 
         std::mutex g_renderMutex;
-        std::unique_ptr<Renderer> g_renderer;               // incomplete only inside Build
+        std::vector<std::unique_ptr<Renderer>> g_renderers; // at most one per device
 
         // Thrown by Require, caught in DrawCatching together with every other exception.
         struct Failure { const char* what; std::int32_t result; };
@@ -144,13 +171,22 @@ namespace LootOverlay
                 r.api.destroyCommandPool(r.device, r.commandPool, nullptr);
         }
 
-        // Frees the renderer of an earlier swapchain. Only our own work is waited for, on the queue the
-        // caller of vkQueuePresentKHR owns right now; vkDeviceWaitIdle would need every queue of the
-        // game. If the wait fails or the device is gone, the objects are left alone.
-        void Retire(void* queue, std::uint32_t deviceEpoch)
+        std::vector<std::unique_ptr<Renderer>>::iterator RendererOf(void* device)
         {
-            const std::unique_ptr<Renderer> old = std::move(g_renderer);
-            if (old == nullptr || old->deviceEpoch != deviceEpoch)
+            return std::find_if(g_renderers.begin(), g_renderers.end(), [&](const auto& renderer) { return renderer->device == device; });
+        }
+
+        // Frees the renderer of an earlier swapchain of this device. Only our own work is waited for, on
+        // the queue the caller of vkQueuePresentKHR owns right now; vkDeviceWaitIdle would need every
+        // queue of the game. If the wait fails or the device is gone, the objects are left alone.
+        void Retire(void* queue, const Device& device)
+        {
+            const auto found = RendererOf(device.handle);
+            if (found == g_renderers.end())
+                return;
+            const std::unique_ptr<Renderer> old = std::move(*found);
+            g_renderers.erase(found);
+            if (old->deviceEpoch != device.epoch)
                 return;
             std::vector<void*> fences;
             for (const Renderer::Slot& slot : old->slots)
@@ -182,7 +218,7 @@ namespace LootOverlay
             return renderPass;
         }
 
-        void CreateObjects(Renderer& r, const Swapchain& target)
+        void CreateObjects(Renderer& r, const Swapchain& target, const Device& device)
         {
             if (target.images.empty())
             {
@@ -253,18 +289,16 @@ namespace LootOverlay
             info.width = r.width;
             info.height = r.height;
             info.frameSlots = static_cast<std::uint32_t>(r.slots.size());
-            {
-                std::lock_guard<std::mutex> lock(g_recordMutex);
-                if (g_memoryDevice == r.device)
-                    info.memoryProperties = g_memoryProperties;
-            }
+            info.memoryProperties = device.memoryProperties;
             if (!r.menu.Create(r.api, info))
                 throw std::string(r.menu.Error());
         }
 
-        void Build(const Swapchain& target, void* queue, std::uint32_t family, std::uint32_t deviceEpoch)
+        Renderer& Build(const Swapchain& target, void* queue, std::uint32_t family)
         {
-            Retire(queue, deviceEpoch);
+            const Device device = FindDevice(target.device);
+            Retire(queue, device);
+            g_renderers.reserve(g_renderers.size() + 1);    // nothing may throw once the objects exist
             // The game presents, so the Vulkan loader is there. Its functions run through every layer.
             const HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
             const auto getDeviceProcAddr = loader != nullptr
@@ -281,16 +315,17 @@ namespace LootOverlay
             renderer->queue = queue;
             renderer->family = family;
             renderer->generation = target.generation;
-            renderer->deviceEpoch = deviceEpoch;
+            renderer->deviceEpoch = device.epoch;
             renderer->width = target.width;
             renderer->height = target.height;
-            try { CreateObjects(*renderer, target); }
+            try { CreateObjects(*renderer, target, device); }
             catch (...)
             {
                 DestroyObjects(*renderer);                  // nothing of it reached a queue yet
                 throw;
             }
-            g_renderer = std::move(renderer);
+            g_renderers.push_back(std::move(renderer));
+            return *g_renderers.back();
         }
 
         bool Record(Renderer& r, std::size_t slotIndex, std::uint32_t imageIndex, std::uint32_t now)
@@ -335,19 +370,12 @@ namespace LootOverlay
             Swapchain target;
             if (!FindSwapchain(present.pSwapchains[0], target) || target.output == LootColor::Output::Off)
                 return false;
-            std::uint32_t deviceEpoch = 0;
-            {
-                std::lock_guard<std::mutex> recordLock(g_recordMutex);
-                deviceEpoch = g_deviceEpoch;
-            }
             const auto fits = [&](const Renderer& r) {
-                return r.swapchain == target.handle && r.generation == target.generation && r.queue == queue && r.family == family &&
+                return !r.failed && r.swapchain == target.handle && r.generation == target.generation && r.queue == queue && r.family == family &&
                     (target.images.empty() || r.images == target.images);
             };
-            if (g_renderer == nullptr || !fits(*g_renderer))
-                Build(target, queue, family, deviceEpoch);
-
-            Renderer& r = *g_renderer;
+            const auto existing = RendererOf(target.device);
+            Renderer& r = existing != g_renderers.end() && fits(**existing) ? **existing : Build(target, queue, family);
             const std::uint32_t imageIndex = present.pImageIndices[0];
             if (imageIndex >= r.images.size())
                 throw Failure{ "image index", static_cast<std::int32_t>(imageIndex) };
@@ -376,6 +404,7 @@ namespace LootOverlay
             submit.pSignalSemaphores = &signal;
             Require(r.api.queueSubmit(queue, 1, &submit, slot.fence), "vkQueueSubmit");
             slot.submitted = true;
+            r.menu.UploadsSubmitted();
             r.nextSlot = (r.nextSlot + 1) % r.slots.size();
             LootMenu::NoteDrawn(now);
             semaphore = signal;
@@ -385,6 +414,11 @@ namespace LootOverlay
         void SwitchOff(const std::string& reason)
         {
             LootMenu::CloseAfterError();
+            {
+                std::lock_guard<std::mutex> lock(g_renderMutex);
+                for (const auto& renderer : g_renderers)
+                    renderer->failed = true;
+            }
             std::lock_guard<std::mutex> lock(g_recordMutex);
             g_failedGeneration = g_generation;
             g_pendingLog.push_back("[Loot] overlay | off until the next swapchain, menu closed: " + reason);
@@ -464,8 +498,6 @@ extern "C" __declspec(dllexport) void LootOverlay_OnDevice(void* device, const v
 {
     if (memoryProperties == nullptr || size != sizeof(LootVk::VkPhysicalDeviceMemoryProperties))
         return;
-    std::lock_guard<std::mutex> lock(LootOverlay::g_recordMutex);
-    LootOverlay::g_memoryDevice = device;
-    ++LootOverlay::g_deviceEpoch;
-    std::memcpy(&LootOverlay::g_memoryProperties, memoryProperties, size);
+    try { LootOverlay::RememberDevice(device, *static_cast<const LootVk::VkPhysicalDeviceMemoryProperties*>(memoryProperties)); }
+    catch (...) {}
 }

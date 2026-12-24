@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
 #include "fake_vulkan.h"
 #include "menu/loot_menu.h"
@@ -58,6 +59,7 @@ namespace
     // ---------------------------------------------------------------- the game
 
     std::uint32_t g_image = 0;
+    void* g_presented = kSwapchain;
 
     VkSwapchainCreateInfoKHR SwapchainInfo(std::uint32_t format = VK_FORMAT_B8G8R8A8_UNORM, std::uint32_t colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
     {
@@ -98,7 +100,7 @@ namespace
         Frame frame;
         for (std::uint32_t i = 0; i < semaphores; ++i)
             frame.waits.push_back(g_device.GameSemaphore());
-        void* const handles[2] = { kSwapchain, reinterpret_cast<void*>(0x5D) };
+        void* const handles[2] = { g_presented, reinterpret_cast<void*>(0x5D) };
         const std::uint32_t images[2] = { g_image, 0 };
         g_image = (g_image + 1) % 3;
         std::int32_t results[2] = {};
@@ -123,10 +125,10 @@ namespace
         Check(frame.nextCalls == 1 && frame.intact, "next is called exactly once, the game's present info is not changed");
         if (frame.drawn)
         {
-            if (!Check(!frame.original && g_nextWaits.size() == 1 && g_nextWaits[0] == g_device.submits.back().pSignalSemaphores[0],
+            if (!Check(!frame.original && g_nextWaits.size() == 1 && g_nextWaits[0] == g_device.submits.back().signal,
                     "a drawn frame hands on exactly the semaphore its submit signals"))
                 return frame;
-            Check(g_nextCopy.waitSemaphoreCount == 1 && g_device.submitWaits.back() == frame.waits && std::find(frame.waits.begin(), frame.waits.end(), g_nextWaits[0]) == frame.waits.end(),
+            Check(g_nextCopy.waitSemaphoreCount == 1 && g_device.submits.back().waits == frame.waits && std::find(frame.waits.begin(), frame.waits.end(), g_nextWaits[0]) == frame.waits.end(),
                 "the submit waits on all semaphores of the game, next gets exactly one of ours");
             Check(g_nextCopy.sType == before.sType && g_nextCopy.pNext == before.pNext && g_nextCopy.swapchainCount == before.swapchainCount &&
                 g_nextCopy.pSwapchains == before.pSwapchains && g_nextCopy.pImageIndices == before.pImageIndices && g_nextCopy.pResults == before.pResults,
@@ -324,6 +326,79 @@ namespace
         NoViolations("outputs");
     }
 
+    // The worker closes the menu while the present thread records a frame: that frame is not submitted, so
+    // the label atlas it was filling must be filled again.
+    void TestDroppedFrame()
+    {
+        std::printf("menu closed while a frame is recorded\n");
+        const auto closeWhile = [](int fn) {
+            g_device.hookFn = fn;
+            g_device.hook = [] { LootMenu::Tick(++g_now, { true, true, true }); };   // a window of the game with a pointer
+        };
+        for (const bool first : { true, false })
+        {
+            const std::string name = first ? "first upload" : "upload of a new label set";
+            if (first)
+                NewSwapchain();
+            else
+                MenuLabels::Publish(std::make_shared<MenuLabels::LabelSet>(*MenuLabels::Current()));
+            Check(OpenMenu(), name + ": opens");
+            const int copies = g_device.submittedCopies;
+            closeWhile(FakeVk::kFlushMappedMemoryRanges);
+            Check(!Present().drawn && !LootMenu::IsOpen() && g_device.submittedCopies == copies, name + ": the frame is dropped");
+            Check(OpenMenu(), name + ": opens again");
+            const int draws = g_device.Count(FakeVk::kCmdDraw);
+            for (int i = 0; i < 10; ++i)
+                Check(Present().drawn, name + ": drawn");
+            Check(g_device.submittedCopies == copies + 1, name + ": repeated once, in a submitted frame");
+            Check(g_device.Count(FakeVk::kCmdDraw) - draws > 10 * 20, name + ": with texts");
+            NoViolations(name.c_str());
+            CloseMenu();
+        }
+    }
+
+    // The game has one device as far as we know. Another one in the process must not disturb it.
+    void TestTwoDevices()
+    {
+        std::printf("a second device\n");
+        void* const other = reinterpret_cast<void*>(0xD8);
+        void* const otherSwapchain = reinterpret_cast<void*>(0x9C);
+        VkPhysicalDeviceMemoryProperties memory{};
+        LootOverlay_OnDevice(kDevice, &memory, sizeof(memory));
+        NewSwapchain();
+        Check(OpenMenu() && Present().drawn, "the first device draws");
+        const std::size_t one = g_device.OwnObjects();
+        const int pipelines = g_device.Count(FakeVk::kCreateGraphicsPipelines);
+        LootOverlay_OnDevice(other, &memory, sizeof(memory));
+        NewSwapchain();
+        Check(Present().drawn && g_device.OwnObjects() == one, "resize after it appeared: the old renderer is freed (" + std::to_string(g_device.OwnObjects()) + " of " + std::to_string(one) + " objects)");
+
+        const VkSwapchainCreateInfoKHR info = SwapchainInfo();
+        LootOverlay_OnSwapchain(other, &info, otherSwapchain);
+        Check(LootOverlay::CanDraw() && Present().drawn, "a swapchain of the second device leaves the first one alone");
+        for (int i = 0; i < 4; ++i)
+        {
+            g_presented = otherSwapchain;
+            Check(Present().drawn, "drawn on the second device");
+            g_presented = kSwapchain;
+            Check(Present().drawn, "and on the first one");
+        }
+        Check(g_device.Count(FakeVk::kCreateGraphicsPipelines) == pipelines + 2, "one renderer per device, none is built again and again");
+        NoViolations("two devices");
+
+        // After a failure every renderer is built anew, also when the next swapchain is one of the other device.
+        g_device.injectFn = FakeVk::kQueueSubmit;
+        g_device.inject = Inject::Error;
+        Check(!Present().drawn && !LootMenu::IsOpen(), "a failed submit");
+        g_device.injectFn = -1;
+        g_device.inject = Inject::None;
+        g_device.violations.clear();                     // the frame that failed had reset its fence
+        LootOverlay_OnSwapchain(other, &info, otherSwapchain);
+        Check(OpenMenu() && Present().drawn && Present().drawn, "drawn again on the first device");
+        NoViolations("two devices, after a failure");
+        CloseMenu();
+    }
+
     // One failure in one function. Before it: a renderer with submitted frames. The new swapchain makes
     // the overlay free that one and build another, so every function of the list is reached.
     void FailOnce(int fn, Inject inject)
@@ -403,6 +478,8 @@ int main()
     TestDrawing();
     TestNotifications();
     TestOutputs();
+    TestDroppedFrame();
+    TestTwoDevices();
     TestFailures();
     LootMenu::Shutdown();
     return Test::Finish("overlay_test");

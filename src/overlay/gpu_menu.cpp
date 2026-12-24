@@ -320,10 +320,8 @@ namespace LootGpu
         m_shaderModules[0] = m_shaderModules[1] = nullptr;
         m_atlasView = m_atlasImage = m_atlasMemory = nullptr;
         m_stagingBuffer = m_stagingMemory = m_stagingMapped = nullptr;
-        m_atlasInitialized = false;
-        m_stagingBusySlot = -1;
-        m_uploaded.reset();
-        m_uploadedVersion = 0;
+        m_atlas = m_recorded = AtlasContent{};
+        m_stagingBusySlot = m_recordedSlot = -1;
         m_lastSpriteCount = 0;
         m_haveMemoryProperties = false;
         m_api = DeviceApi{};
@@ -336,10 +334,12 @@ namespace LootGpu
         // a copy recorded for it has completed and the staging memory is free.
         if (m_stagingBusySlot >= 0 && static_cast<std::uint32_t>(m_stagingBusySlot) == frameSlot)
             m_stagingBusySlot = -1;
+        m_recorded = m_atlas;
+        m_recordedSlot = -1;
 
         const std::uint32_t version = MenuLabels::CurrentVersion();
-        const bool wantLabels = version != 0 && version != m_uploadedVersion;
-        if (m_atlasInitialized && !wantLabels)
+        const bool wantLabels = version != 0 && version != m_atlas.version;
+        if (m_atlas.initialized && !wantLabels)
             return true;
         if (m_stagingBusySlot >= 0)
             return true;                                 // previous upload still in flight: next frame
@@ -384,11 +384,11 @@ namespace LootGpu
 
         VkImageMemoryBarrier toTransfer{};
         toTransfer.image = m_atlasImage;
-        toTransfer.oldLayout = m_atlasInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        toTransfer.oldLayout = m_atlas.initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
         toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        toTransfer.srcAccessMask = m_atlasInitialized ? VK_ACCESS_SHADER_READ_BIT : 0;
+        toTransfer.srcAccessMask = m_atlas.initialized ? VK_ACCESS_SHADER_READ_BIT : 0;
         toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        m_api.cmdPipelineBarrier(commandBuffer, m_atlasInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        m_api.cmdPipelineBarrier(commandBuffer, m_atlas.initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toTransfer);
         VkBufferImageCopy region{};
         region.imageExtent.width = MenuLabels::kAtlasWidth;
@@ -402,20 +402,27 @@ namespace LootGpu
         toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         m_api.cmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toShader);
 
-        m_atlasInitialized = true;
-        m_stagingBusySlot = static_cast<std::int32_t>(frameSlot);
+        m_recorded.initialized = true;
+        m_recordedSlot = static_cast<std::int32_t>(frameSlot);
         if (wantLabels)
         {
             // An unusable set is not retried: its version counts as handled (no text drawn).
-            m_uploaded = labels;
-            m_uploadedVersion = version;
+            m_recorded.labels = labels;
+            m_recorded.version = version;
         }
         return true;
     }
 
+    void MenuRenderer::UploadsSubmitted()
+    {
+        m_atlas = m_recorded;
+        if (m_recordedSlot >= 0)
+            m_stagingBusySlot = m_recordedSlot;
+    }
+
     void MenuRenderer::RecordDraw(void* commandBuffer, const LootMenu::MenuFrame& frame)
     {
-        const bool textReady = m_atlasInitialized && m_uploaded != nullptr && frame.labelVersion != 0 && frame.labelVersion == m_uploadedVersion;
+        const bool textReady = m_recorded.initialized && m_recorded.labels != nullptr && frame.labelVersion != 0 && frame.labelVersion == m_recorded.version;
         const float w2 = 2.0f / static_cast<float>(m_target.width), h2 = 2.0f / static_cast<float>(m_target.height);
         const float output = m_target.hdr10 ? LootColor::kHdrWhiteNits : m_srgbTarget ? 1.0f : 0.0f;
 
