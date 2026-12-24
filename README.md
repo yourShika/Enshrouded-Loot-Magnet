@@ -223,8 +223,8 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1 -LowPriority -GameE
 ```
 
 It builds every `loot_*.vcxproj`, checks versions, imports and local paths, runs the offline tests and
-writes the zips with their SHA-256 to `dist\`. With the same version of the
-compiler, the same commit gives the same zips, byte by byte, in any folder.
+writes the zips with their SHA-256 to `dist\`. With the same compiler version, the
+same commit gives the same zips, byte by byte, in any folder.
 
 | Path | Contents |
 |---|---|

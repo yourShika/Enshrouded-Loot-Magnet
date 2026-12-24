@@ -141,8 +141,8 @@ setting only ever *raises* a vanilla range, never lowers it.
 **First run.** If the file is missing, the defaults above are written once.
 
 **Parsing.** A tiny tolerant parser reads flat key/value pairs (bool, number). An
-unknown key is ignored, whatever its value is. A malformed file keeps (at the start: the defaults) the last good values, logs once, and
-is not overwritten until the player changes something in the menu.
+unknown key is ignored, whatever its value is. A malformed file keeps the last
+good values (at the start: the defaults), logs once, and is not overwritten until the player changes something in the menu.
 
 **Writing.** The file is written only on a change. Writes are debounced by 500 ms and
 done on the worker thread, atomically: `loot_settings.json.tmp` followed by
