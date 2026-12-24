@@ -8,7 +8,7 @@
     2. MSBuild for every loot_*.vcxproj that exists: loot_mod.dll, loot_layer.dll, loot_server.dll
     3. the DLLs contain no local paths, all versions agree, loot_server.dll imports only KERNEL32
     4. loot_core_test --no-exe (or with -ExeArgs, see tests\README.md), plan_check and the generated
-       tables, then every tests\*-tests.ps1
+       tables, then every tests\*-tests.ps1. The end of the output lists every check that did not run.
     5. dist\:
          Enshrouded-Loot-Magnet-v<version>-shroudtopia.zip   mods/loot_mod/... for the game folder
          Enshrouded-Loot-Magnet-v<version>-esl.zip           package for the Enshrouded Modloader
@@ -24,7 +24,12 @@
 .PARAMETER NoZip        Do not pack.
 .PARAMETER LowPriority  Build with one core at idle priority (for example while the game runs).
 .PARAMETER ExeArgs      Arguments for loot_core_test instead of --no-exe (the seven exe copies).
-.PARAMETER GameExe      Optional: run tools\plan_check.exe against this enshrouded.exe (read only).
+.PARAMETER GameExe      Optional: a copy of enshrouded.exe, only read: for plan_check, the test of changed helper
+                        functions and, together with -ServerExe, the engine tests of the server part.
+.PARAMETER ServerExe    Optional: a copy of enshrouded_server.exe, only read, for the same tests.
+
+.EXAMPLE
+  .\build-release.ps1 -LowPriority -GameExe D:\copies\enshrouded.exe -ServerExe D:\copies\enshrouded_server.exe
 #>
 [CmdletBinding()]
 param(
@@ -32,11 +37,14 @@ param(
     [switch]$NoZip,
     [switch]$LowPriority,
     [string[]]$ExeArgs = @(),
-    [string]$GameExe = ""
+    [string]$GameExe = "",
+    [string]$ServerExe = ""
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+if ($GameExe) { $GameExe = (Resolve-Path -LiteralPath $GameExe).ProviderPath }
+if ($ServerExe) { $ServerExe = (Resolve-Path -LiteralPath $ServerExe).ProviderPath }
 Set-Location $root
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $version = ([System.IO.File]::ReadAllText((Join-Path $root "assets\loot_mod\mod.json"), $utf8) | ConvertFrom-Json).version
@@ -134,18 +142,26 @@ $haveMenu = (Test-Path "src\menu\loot_ui.cpp") -and $dlls["loot_layer"]
 if (-not $haveMenu) { Write-Warning "This tree has no menu (src\menu, loot_layer.vcxproj): the client packages are NOT for release." }
 
 # --- 4. Tests
-if (-not $SkipTests) {
+$notRun = @()
+if ($SkipTests) { $notRun += "all tests (-SkipTests)" }
+else {
     $sources = @("tests\loot_core_test.cpp", "tests\stubs\settings_v1.cpp", "tests\stubs\corpse_rules_v1.cpp")
     $sources += "plan", "magnet", "interact", "settings", "patch", "mode", "identity", "engine" | ForEach-Object { "src\loot\loot_$_.cpp" }
     Invoke-Checked "cl loot_core_test" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ $($sources -join ' ') /Fe:build\tests\loot_core_test.exe" }
     Invoke-Checked "cl plan_check" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe" }
 
     [string[]]$testArgs = @("--no-exe")
+    foreach ($exe in $GameExe, $ServerExe | Where-Object { $_ }) { $testArgs += "--entries", $exe }
     if ($ExeArgs.Count -gt 0) { $testArgs = $ExeArgs }
+    else {
+        $notRun += "loot_core_test: plan, conflict and drift tests with the seven exe copies (-ExeArgs, tests\README.md)"
+        if (-not $GameExe) { $notRun += "loot_core_test: changed helper functions in the client (-GameExe)" }
+        if (-not $ServerExe) { $notRun += "loot_core_test: changed helper functions in the server (-ServerExe)" }
+    }
     Invoke-Checked "loot_core_test $($testArgs -join ' ')" { & (Join-Path $tests "loot_core_test.exe") @testArgs }
     if ($GameExe) {
         Invoke-Checked "plan_check (game exe, read only)" { & (Join-Path $tests "plan_check.exe") $GameExe }
-    }
+    } else { $notRun += "plan_check (-GameExe)" }
 
     $python = Get-Command python -ErrorAction SilentlyContinue
     if ($python) {
@@ -163,14 +179,21 @@ if (-not $SkipTests) {
             throw "tools\gen_loot_tables.py changed src\loot\loot_tables.h: commit the regenerated file."
         }
     } else {
-        Write-Warning "Python not found: skipped the loot_tables.h check."
+        $notRun += "src\loot\loot_tables.h against its generator (Python not found)"
     }
 
     foreach ($script in Get-ChildItem -LiteralPath (Join-Path $root "tests") -Filter "*-tests.ps1" -File | Sort-Object Name) {
         $options = @()
-        if ($LowPriority -and (Get-Command $script.FullName).Parameters.ContainsKey("LowPriority")) { $options += "-LowPriority" }
+        $parameters = (Get-Command $script.FullName).Parameters
+        if ($LowPriority -and $parameters.ContainsKey("LowPriority")) { $options += "-LowPriority" }
+        if ($parameters.ContainsKey("ServerExe")) {
+            if ($ServerExe -and $GameExe) { $options += "-ServerExe", $ServerExe, "-ClientExe", $GameExe }
+            else { $notRun += "tests\$($script.Name): engine tests (-ServerExe and -GameExe)" }
+        }
         Invoke-Checked "tests\$($script.Name)" { powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName @options }
     }
+    if (-not $dlls["loot_server"]) { $notRun += "the server part (this tree has none)" }
+    $notRun += "by hand: tests\ui\two_layers_gpu.cpp (needs a graphics card), tests\ui-tests.ps1 -GameDir (the game's real item data)"
 }
 
 # --- 5. Zips
@@ -255,5 +278,9 @@ if (-not $NoZip) {
     } else {
         Write-Warning "This tree has no loot_server.vcxproj: no server package."
     }
+}
+if ($notRun) {
+    Write-Host "== Checks that did not run" -ForegroundColor Yellow
+    $notRun | ForEach-Object { Write-Host "   $_" -ForegroundColor Yellow }
 }
 Write-Host "done" -ForegroundColor Green

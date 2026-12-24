@@ -3,8 +3,26 @@
 Nothing here starts the game or touches a running game process. Exe copies are read as
 files and mapped by section, never loaded with `LoadLibrary`.
 
-`build-release.ps1` in the repository root builds and runs everything below. By hand, from
-an "x64 Native Tools Command Prompt for VS 2022" in the repository root:
+`build-release.ps1` in the repository root builds and runs everything below. For a release, give it
+your exe copies, in one go:
+
+```powershell
+.\build-release.ps1 -LowPriority -GameExe <enshrouded.exe> -ServerExe <enshrouded_server.exe> -ExeArgs <the arguments of the full run below>
+```
+
+| Parameter | Checks that need it |
+|---|---|
+| `-GameExe` | `plan_check`, the changed helper functions of the client |
+| `-ServerExe` | the changed helper functions of the server |
+| both | the engine tests of `tests\server-tests.ps1` (`loot_server.dll` against the copies) |
+| `-ExeArgs` | the full run of `loot_core_test`; it tests the helper functions of every copy itself |
+
+All three are optional, and the copies are only read. The script passes the exes to every
+`tests\*-tests.ps1` that has the parameters `-ServerExe` and `-ClientExe`; a tree without the server part
+works too. At the end, "Checks that did not run" names what was left out. `-ExeArgs` is an array: from
+PowerShell, separate its parts with commas.
+
+By hand, from an "x64 Native Tools Command Prompt for VS 2022" in the repository root:
 
 ```bat
 mkdir build\tests
@@ -30,9 +48,14 @@ stubs (golden bytes, and a machine-code harness that executes them, the stub of 
 player included) and the frozen site write (`ThreadFreeze` with machine-code threads of the
 test process). It says that this run is not enough for a release.
 
+**`--entries <exe>`** (as often as you like, also with `--no-exe`): any supported client or server. It
+changes single bytes at the start of every function of the game that the mod calls or relies on. Each
+change must switch off exactly the rows that need the function, with its name in the message; another
+address inside it must not matter. About 35 seconds per exe at idle priority.
+
 **With exe copies**: the full run also checks the plan (every site, helper and record
-offset), the conflict and drift tests, the old build on which nothing may resolve, and the
-place in `client_player_focus` that tells who the own player is (found in every client,
+offset), the conflict and drift tests, the helper functions of every copy as with `--entries`,
+the old build on which nothing may resolve, and the place in `client_player_focus` that tells who the own player is (found in every client,
 refused after small changes, not in the server). It needs seven files, checked by SHA256 (it
 fails if one is missing or wrong):
 
