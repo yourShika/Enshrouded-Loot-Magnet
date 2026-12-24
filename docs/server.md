@@ -124,11 +124,20 @@ Server ist. Es sammelt also immer nur eine Seite.
 - **Selbst Abgebautes** sammelt der Server-Teil nicht. Auf dem Server ist nicht zu erkennen, wem es gehört.
 - **Lose Gegenstände und Pflanzen** kommen nur, wenn der Spieler in seinem Spiel das automatische Aufheben an hat. So kann er
   diesen Teil auch ohne Mod selbst abschalten.
-- **Gäste und Besucher** dürfen in Enshrouded keine Behälter öffnen und nichts verändern. Für sie sammelt der Mod keine
-  Leichen, Truhen und Pflanzen. Diese Regel lässt sich nicht lockern.
+- **Gäste und Besucher** dürfen in Enshrouded keine Behälter öffnen und keine Basen verändern, Besucher auch nichts in der
+  Welt außerhalb der Basen. Für beide sammelt der Mod deshalb keine Leichen, Truhen und Pflanzen. Lose Gegenstände sammelt
+  er für einen freigegebenen Gast, soweit das Spiel es ihm erlaubt, für einen Besucher nicht. Diese Regeln lassen sich nicht
+  lockern.
 - **Verschlossene Truhen**, Truhen von Spielern, Felder und Haustiere rührt der Mod nicht an.
+- **Jede Truhe einmal, bis der Server neu startet.** Der Mod merkt sich für alle Spieler zusammen, welche Truhen er schon
+  geöffnet hat, auch wenn er wegen einer Ausschlussliste alles darin ließ. Steht später an derselben Stelle wieder eine
+  gleiche Truhe, lässt er sie liegen, auch wenn der Spieler sich neu verbindet. Der Speicher reicht für 4096 Einträge. Ist er
+  voll, sammelt der Mod keine neuen Truhen mehr; der Launcher zeigt das nicht an, nur das Log. Von Hand öffnen geht immer, und
+  ein Neustart des Servers leert den Speicher.
 - **Nach einem Update des Spiels** passt der Mod vielleicht nicht mehr. Dann ändert er nichts am Server, meldet „Diese Version
-  des Servers wird noch nicht unterstützt“, und alle spielen ohne ihn weiter.
+  des Servers wird noch nicht unterstützt“, und alle spielen ohne ihn weiter. Er vergleicht dafür den Programmcode der
+  Funktionen, die er ändert oder aufruft. Was diese Funktionen selbst wieder aufrufen, vergleicht er nicht. Wer ganz sicher
+  gehen will, schaltet den Mod nach einem Update aus, bis die neue Version des Servers hier als geprüft steht.
 - **AutolootCoop** und dieser Teil vertragen sich nicht. Läuft beides, schaltet sich dieser Teil ab.
 
 ## Welche Daten der Mod speichert
@@ -138,8 +147,18 @@ zuletzt da war und ob er gerade spielt. Höchstens 64 Spieler, die ältesten fal
 IP-Adressen stehen nicht darin.
 
 Der Schlüssel lässt sich aber durch Ausprobieren auf ein Steam-Konto zurückführen. Behandle ihn und die Datei mit den
-Freigaben deshalb wie **persönliche Daten** und veröffentliche beide nicht. Im Log stehen Spieler nur als `player#3`, also mit
-ihrer Platznummer. Löschst du `seen_players.json` bei beendetem Server, beginnt die Liste neu; die Freigaben bleiben.
+Freigaben deshalb wie **persönliche Daten** und veröffentliche beide nicht. Löschst du `seen_players.json` bei beendetem
+Server, beginnt die Liste neu; die Freigaben bleiben.
+
+Auch im Log (`esl\logs\esl-server.log`) stehen keine Namen, Schlüssel und Adressen, aber Hinweise darauf, **wer wann wo war**.
+Gib es nicht ungeprüft weiter. Ein Spieler kommt dort in mehreren Formen vor:
+
+| Im Log | Was es ist |
+|---|---|
+| `player#3` | die Platznummer, wie in `seen_players.json` |
+| `player=1` in Zeilen mit `attempt` | **nicht** die Platznummer, sondern eine eigene Zählung des Mods. `player=1` kann also jemand anderes sein als `player#1` |
+| `player=3` in Zeilen mit `first action` | die Platznummer dessen, den der Mod zuletzt angesehen hat. Gesammelt haben kann jemand anderes |
+| `player=1000.0/50.0/-300.0` in Zeilen mit `item` | die Stelle in der Welt, an der der Spieler stand. In Zeilen mit `attempt` steht hinter `pos=` die Stelle der Leiche oder Truhe |
 
 ## Wenn etwas nicht geht
 
@@ -151,11 +170,12 @@ ihrer Platznummer. Löschst du `seen_players.json` bei beendetem Server, beginnt
 | „Die Datei mit den Freigaben ist nicht lesbar. …“ | im Log steht, was falsch ist |
 | „Leichen, Truhen oder Pflanzen können zurzeit nicht gesammelt werden.“, „Die Spieler auf dem Server sind nicht zu erkennen. …“ | bei Gelegenheit den Server neu starten; kommt es wieder, das Log aufheben und das Problem melden |
 | „Lose Gegenstände werden bis zum Neustart des Servers nur aus der Nähe eingesammelt.“ | bei Gelegenheit den Server neu starten |
-| „Diese Version des Servers wird noch nicht unterstützt. …“ | auf eine neue Version des Mods warten |
+| „Diese Version des Servers wird noch nicht unterstützt. …“ | auf eine neue Version des Mods warten. Kam die Meldung ohne ein Update des Spiels, ändert vielleicht ein anderer Mod dieselben Stellen |
 | „Es ist ein Fehler aufgetreten. …“ | den Server neu starten; kommt es wieder, den Mod ausschalten |
 
 Ist ein Spieler freigegeben und es passiert trotzdem nichts, fehlen ihm meist die Rechte auf dem Server, oder es fehlen
-Kategorien bei ihm oder unter `limits`.
+Kategorien bei ihm oder unter `limits`. Bleiben nur Truhen liegen, steht im Log vielleicht `the record of handled chests is full`,
+oder der Mod war an dieser Stelle schon einmal: dann hilft ein Neustart des Servers, siehe [Grenzen](#grenzen).
 
 ## Entfernen
 
@@ -167,7 +187,8 @@ den Server ohne Mods. Der Mod schreibt nichts in den Spielstand; was schon einge
 | Was | Stand |
 |---|---|
 | Windows, Server-Version 27410843: alle nötigen Stellen gefunden, Änderungen nur dort | am Programmcode geprüft, ohne laufenden Server |
-| Spielclient oder veränderte Serverdatei: abgelehnt, nichts geändert | ebenso geprüft |
+| Spielclient: abgelehnt, nichts geändert | ebenso geprüft |
+| Serverdatei, in der eine der Stellen oder Funktionen anders ist, die der Mod ändert oder aufruft: abgelehnt, nichts geändert | ebenso geprüft, für jede davon einzeln |
 | Regeln, Freigaben, Ausschlusslisten, mehrere Spieler, Wiederverbinden | mit nachgestellten Spielern geprüft |
 | Einsammeln auf einem laufenden Server, mit echten Mitspielern | implementiert, Live-Test offen |
 | Last und Laufzeit auf einem vollen Server | implementiert, Live-Test offen |
