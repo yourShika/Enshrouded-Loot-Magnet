@@ -141,9 +141,14 @@ namespace LootUi
         g_lastFileCheck = now;
         LootMenu::Initialize(g_log, g_config, now);
 
-        g_changes.clear();
+        // Only the first start opens the list. After a Stop it still has the changes that could not be
+        // written, and g_changes those that found the list in use: both go on.
+        g_changeSince = now;
         g_view = LootMenu::ExclusionView{};
-        g_list.Open(directory + L"\\loot_exclusions.json", g_log);
+        if (g_published.load(std::memory_order_relaxed) == nullptr)
+            g_list.Open(directory + L"\\loot_exclusions.json", g_log);
+        else
+            g_list.Poll(now);
         PublishList(now);
         if (params.gameDir != nullptr && params.dataDir != nullptr)
             LootCatalog::StartLoading(params.gameDir, params.dataDir, g_log);

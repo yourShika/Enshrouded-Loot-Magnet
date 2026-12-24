@@ -133,7 +133,7 @@ namespace
 
     // ---------------------------------------------------------------- the files
 
-    std::wstring g_settings;
+    std::wstring g_settings, g_exclusions;
     std::string ReadSettings()
     {
         std::string bytes;
@@ -234,6 +234,63 @@ namespace
         SelectRow2();
     }
 
+    // The page "Ausschlüsse": Enter on the item that was seen last excludes it, or allows it again.
+    void FlipSeenItem()
+    {
+        Check(OpenMenu() && Test::Press(g_window, VK_TAB) && Test::Press(g_window, VK_RETURN), "Enter on the item seen last");
+        Present();                                       // carries out the keys
+    }
+
+    // The list is still the same one after the mod was switched off and on, also what the file does not have yet.
+    void TestListSurvives(Mod& mod, ModContext& context)
+    {
+        std::printf("switched off and on with changes that are not in loot_exclusions.json yet\n");
+        constexpr std::uint32_t kItem = 0xACB994B8;
+        const auto excluded = [] { const LootFilter::ItemFilter* const f = LootUi::CurrentFilter(); return f->count == 1 && f->ids[0] == kItem; };
+        const auto saved = [] { std::string bytes; LootConfig::ReadFileBytes(g_exclusions, bytes); return Has(bytes, "0xACB994B8"); };
+        const auto off = [&] {
+            mod.Deactivate(&context);
+            Check(RunUntil(kPatience, &OwnProcedure), "switched off");
+            Run(1500);                                   // the worker waits half a second for the list
+        };
+        const auto on = [&] {
+            mod.Activate(&context);
+            Check(RunUntil(kPatience, [] { return !OwnProcedure(); }), "switched on");
+        };
+        off();                                           // the menu is closed
+        Check(LootConfig::WriteFileAtomic(g_exclusions, "{\"schema\": 1, \"revision\": 1, \"items\": []}") &&
+            SetFileAttributesW(g_exclusions.c_str(), FILE_ATTRIBUTE_READONLY), "a write-protected list");
+        on();
+        LootEngine::SeenItem item{};
+        item.itemId = kItem;
+        item.tickMs = GetTickCount();
+        LootUi::NoteSeen(item);
+        Run(500);
+        FlipSeenItem();
+        Check(RunUntil(kPatience, excluded) && LogCount("the change counts until the game ends") == 1, "excluded, but only in memory");
+        off();
+        SetFileAttributesW(g_exclusions.c_str(), FILE_ATTRIBUTE_NORMAL);
+        on();
+        Run(500);
+        Check(excluded(), "still excluded");
+        Check(RunUntil(kPatience, saved), "and saved, now that the file can be written");
+
+        // The launcher has the list while the mod is switched off.
+        const std::size_t refused = LogCount("change refused");
+        LootUi::NoteSeen(item);
+        Run(500);
+        {
+            const LootConfig::FileLock lock(g_exclusions, 500);
+            Check(lock.Held(), "the launcher has the lock");
+            FlipSeenItem();
+            off();
+        }
+        on();
+        Check(RunUntil(kPatience, [&] { return LogCount("change refused") > refused || (!excluded() && !saved()); }), "the change is made up for, or refused with a line");
+        Check(OpenMenu(), "the menu is open");
+        SelectRow2();
+    }
+
     // The launcher changes one value of loot_settings.json: lock, read, change, <file>.tmp, replace
     // (Esl.Core, Settings.Set). In the meantime the player flips a switch in the menu.
     void TestLauncherWrites()
@@ -286,6 +343,8 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring work = argv[1], config = work + L"\\config", game = work + L"\\game";
     for (const std::wstring& folder : { work, config, game })
         CreateDirectoryW(folder.c_str(), nullptr);
+    g_exclusions = config + L"\\loot_exclusions.json";
+    SetFileAttributesW(g_exclusions.c_str(), FILE_ATTRIBUTE_NORMAL);   // of a run that was cut off
     for (const wchar_t* name : { L"loot_settings.json", L"loot_menu.json", L"loot_exclusions.json", L"loot_exclusions.json.bak" })
         DeleteFileW((config + L"\\" + name).c_str());
     g_settings = config + L"\\loot_settings.json";
@@ -322,6 +381,7 @@ int wmain(int argc, wchar_t** argv)
         // Load alone, as Shroudtopia does it with "active": false.
         EslShim::State& state = EslShim::GetState();
         TestSwitchedOff(*state.mod, state.context);
+        TestListSurvives(*state.mod, state.context);
         TestLauncherWrites();
         TestUnload(*state.mod, state.context);
         Check(LogCount("[Loot] overlay") == 0, "no drawing error");
