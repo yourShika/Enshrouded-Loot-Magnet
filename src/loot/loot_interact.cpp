@@ -124,6 +124,14 @@ namespace LootInteract
             lock[LootPlan::kLockDaytime] == 0;
     }
 
+    const std::uint32_t* PlantItems(std::uint16_t tmpl)
+    {
+        const auto* end = LootTables::kPlantItems + LootTables::kPlantItemsCount;
+        const auto* found = std::lower_bound(LootTables::kPlantItems, end, tmpl,
+            [](const LootTables::PlantItems& p, std::uint16_t t) { return p.tmpl < t; });
+        return found != end && found->tmpl == tmpl ? found->items : nullptr;
+    }
+
     bool IsFixedLoot(const LootTables::TemplateEntry* entry)
     {
         return entry != nullptr && entry->kind == LootTables::kKindChest && (entry->flags & LootTables::kFlagFixedLoot) != 0;
@@ -1204,12 +1212,23 @@ namespace LootInteract
 
         // Is there anything in it that the player's list leaves? One excluded or unreadable item is
         // enough, because the game gives out only whole sources.
-        LootFilter::Verdict CheckSource(PassContext& c, void* entity, Kind kind)
+        LootFilter::Verdict CheckSource(PassContext& c, void* entity, const Tracked& t)
         {
+            const auto kind = static_cast<Kind>(t.kind);
             const LootFilter::ItemFilter* filter = c.policy.filter;
-            LootFilter::Verdict verdict = LootFilter::Check(filter, false, 0);
-            if (verdict != LootFilter::kUnreadable || kind == kKindPlant)
-                return verdict; // no list, an empty one, or a plant: nobody knows what it gives
+            LootFilter::Verdict verdict = LootFilter::Check(filter, false, 0); // of an item that nobody can read
+            if (verdict == LootFilter::kListPaused)
+                return verdict;
+            if (kind == kKindPlant)
+            {
+                const std::uint32_t* items = PlantItems(t.tmpl);
+                if (items == nullptr || verdict == LootFilter::kAllow)
+                    return verdict;
+                for (int i = 0; i < 3; ++i)
+                    if (items[i] != 0 && LootFilter::Check(filter, true, items[i]) != LootFilter::kAllow)
+                        return LootFilter::kExcluded;
+                return LootFilter::kAllow;
+            }
             Slot slots[LootPlan::kSlotCount];
             if (!ReadSlots(c.record, entity, slots))
                 return verdict;
@@ -1469,7 +1488,7 @@ namespace LootInteract
             Tracked& t = *candidate.tracked;
             const Kind kind = static_cast<Kind>(t.kind);
             const bool allowed = StillAllowed(c, kind, candidate.distance);
-            const LootFilter::Verdict verdict = allowed ? CheckSource(c, candidate.entity, kind) : LootFilter::kListPaused;
+            const LootFilter::Verdict verdict = allowed ? CheckSource(c, candidate.entity, t) : LootFilter::kListPaused;
             if (verdict == LootFilter::kListPaused)
                 return; // not now, and no attempt is used up
             if (verdict == LootFilter::kAllow)

@@ -31,6 +31,8 @@ namespace LootInteract
     enum Kind : std::uint8_t { kKindNone = 0, kKindCorpse = 1, kKindCreature = 2, kKindPlant = 3, kKindChest = 4 };
 
     // Template lookup by raw GUID bytes (binary search over LootTables::kTemplates).
+    // Every item that a wild plant can give (3, 0 = none), or nullptr: nobody knows.
+    const std::uint32_t* PlantItems(std::uint16_t tmpl);
     const LootTables::TemplateEntry* FindTemplate(const std::uint8_t* guid16);
     // Bait a player threw to tame an animal (LootTables::kThrownBaits): a loose item that rows 1
     // and 2 leave alone.

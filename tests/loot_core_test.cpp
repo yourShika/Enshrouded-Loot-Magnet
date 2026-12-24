@@ -165,6 +165,23 @@ namespace
     constexpr std::uint64_t kMe = PackIdentity(1, 5);
     const LootFilter::ItemFilter g_emptyList;
     const LootFilter::ItemFilter* g_itemList = &g_emptyList;
+
+    LootFilter::ItemFilter ListOf(std::uint32_t id)
+    {
+        LootFilter::ItemFilter list;
+        CHECK(LootFilter::Build(list, &id, 1, 1), "list");
+        return list;
+    }
+
+    struct SeenBy
+    {
+        std::uint32_t player, item;
+        std::uint8_t verdict;
+    };
+    std::vector<SeenBy> g_seenBy;
+
+    void NoteSeenBy(std::uint32_t player, const LootEngine::SeenItem& item) { g_seenBy.push_back({ player, item.itemId, item.verdict }); }
+
     LootInteract::PlayerState& Me() { return LootInteract::g_players[0]; } // the only one on a client
     void ResetPassState() { LootInteract::ResetPlayers(); }
 
@@ -6130,6 +6147,137 @@ namespace
         g_corpseDelayMs.store(1000);
     }
 
+    // The exclusion list for corpses, creatures, chests and plants (CONTRACTS.md 9).
+    void TestSourceFilter()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0);
+        LootRuntime::g_seen = &NoteSeenBy;
+        static FakeEntity e;
+        static LootFilter::ItemFilter list;
+        // 0 corpse, 1 creature, 2 chest with a roll, 3 chest without one
+        const auto fresh = [&](int kind, std::uint32_t listed) {
+            e = kind == 1 ? Creature(kCreatureName, 700, 2) : Container(kind == 0 ? kCorpseName : kind == 2 ? kRandomChestName : kFixedChestName, 700, 2);
+            e.random = kind != 3; // an enemy's container rolls, too
+            StartWorld({ &e });
+            g_effective.store(kRowGroundBit | kRowCorpsesBit | kRowChestsBit);
+            list = ListOf(listed);
+            g_itemList = &list;
+        };
+        const auto untouched = [&](bool rolled) {
+            return g_world.bag.empty() && g_world.loots == 0 && e.slots[0].count == 5 && (!rolled || e.slots[1].count == 1) && EntityById(700) != nullptr;
+        };
+        static constexpr std::uint32_t kDefaultItem = 800, kRolledItem = 50700, kOther = 4711;
+        for (int kind = 0; kind < 4; ++kind)
+        {
+            const bool rolls = kind != 3;
+            // A listed item that is there from the start: not even an accept, so nothing is rolled.
+            fresh(kind, kDefaultItem);
+            const std::uint32_t skipped = g_skippedSources.load();
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false) && e.rolls == 0 && g_skippedSources.load() == skipped + 1, "kind %d, known item: left alone", kind);
+            std::vector<AttemptLine> lines = TakeLines();
+            CHECK(lines.size() == 1 && lines[0].info.end == kEndExcluded, "kind %d: one line, excluded", kind);
+            list = LootFilter::ItemFilter{};
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d: a list that changes later opens nothing again", kind);
+            // It comes with the roll: the accept is out, the loot event is not.
+            if (rolls)
+            {
+                fresh(kind, kRolledItem);
+                Play(20000);
+                CHECK(g_world.accepts == 1 && untouched(true) && e.rolls == 1, "kind %d, rolled item: everything stays in it", kind);
+                e.transform[0] += 100 * kMetre;
+                Play(12000);
+                e.transform[0] -= 100 * kMetre;
+                list = LootFilter::ItemFilter{};
+                Play(20000);
+                CHECK(g_world.accepts == 1 && untouched(true), "kind %d: not on the next visit either", kind);
+                // The roll can't be proven: nobody knows what is in it.
+                fresh(kind, kOther);
+                e.rollFails = true;
+                Play(20000);
+                lines = TakeLines();
+                CHECK(g_world.accepts == 1 && untouched(false) && lines.size() == 1 && lines[0].info.end == kEndNotRolled, "kind %d, no proof of the roll: left", kind);
+            }
+            // Something else is on the list.
+            fresh(kind, kOther);
+            Play(20000);
+            CHECK(g_world.accepts == 1 && g_world.loots == 1 && Bag(kDefaultItem) == 5 && Bag(kRolledItem) == (rolls ? 1u : 0u), "kind %d, another item: everything", kind);
+            // On the list since a moment, between the accept and the loot event.
+            fresh(kind, kOther);
+            while (g_world.accepts == 0)
+                GameTick();
+            list = ListOf(kDefaultItem);
+            Play(20000);
+            CHECK(g_world.accepts == 1 && untouched(rolls), "kind %d, listed after the accept: no loot event", kind);
+            // Slots that can't be read could hold a listed item. With an empty list that doesn't matter.
+            for (int items = 0; items < 2; ++items)
+            {
+                fresh(kind, kOther);
+                if (items == 0)
+                    list = LootFilter::ItemFilter{};
+                g_passChecks.slots = false;
+                Play(20000);
+                g_passChecks.slots = true;
+                CHECK(items == 0 ? g_world.loots == 1 && Bag(kDefaultItem) == 5 : g_world.accepts == 0 && untouched(false),
+                    "kind %d, unreadable slots, %d items on the list", kind, items);
+            }
+            // Paused: nothing now, everything when the list is usable again.
+            fresh(kind, kOther);
+            list.state = LootFilter::kPaused;
+            Play(20000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d, list paused: nothing", kind);
+            list = ListOf(kOther);
+            Play(20000);
+            CHECK(g_world.loots == 1 && Bag(kDefaultItem) == 5, "kind %d, usable again: collected", kind);
+            // A menu is open: no event at all.
+            fresh(kind, kOther);
+            g_uiOpen.store(1);
+            Play(5000);
+            CHECK(g_world.accepts == 0 && untouched(false), "kind %d, menu open", kind);
+            g_uiOpen.store(0);
+            // Seen items get to the menu, also while the list is still empty.
+            fresh(kind, kOther);
+            list = LootFilter::ItemFilter{};
+            g_seenBy.clear();
+            Play(20000);
+            CHECK(std::any_of(g_seenBy.begin(), g_seenBy.end(), [](const auto& s) { return s.item == kDefaultItem && s.verdict == LootFilter::kAllow; }),
+                "kind %d: seen, with an empty list", kind);
+        }
+        // Plants have no slots: the generated table says what they can give.
+        std::size_t known = 0;
+        for (std::size_t i = 0; i < LootTables::kTemplateCount; ++i)
+        {
+            const LootTables::TemplateEntry& t = LootTables::kTemplates[i];
+            const std::uint32_t* items = PlantItems(static_cast<std::uint16_t>(i));
+            CHECK(items == nullptr || (t.kind == LootTables::kKindPlant && (t.flags & LootTables::kFlagCrop) == 0 && items[0] != 0), "%s: only wild plants", t.name);
+            known += items != nullptr ? 1 : 0;
+        }
+        CHECK(known == 247 && LootTables::kPlantItemsCount == 247 && PlantItems(0xFFFF) == nullptr, "the two bones pickups have more than one source of items");
+        constexpr std::uint32_t kFibre = 0x3D29ABCA; // what the cattails give
+        for (std::uint32_t listed : { 0u, kFibre, kOther })
+        {
+            e = Entity(kPlantName, 700, 2);
+            e.inDol = e.destroyOnLoot = true;
+            StartWorld({ &e });
+            list = listed != 0 ? ListOf(listed) : LootFilter::ItemFilter{};
+            Play(5000);
+            CHECK(g_world.accepts == (listed == kFibre ? 0 : 1) && g_world.loots == g_world.accepts, "plant, 0x%X on the list: %d accepts", listed, g_world.accepts);
+        }
+        const LootTables::TemplateEntry& bones = *std::find_if(std::begin(LootTables::kTemplates), std::end(LootTables::kTemplates),
+            [](const LootTables::TemplateEntry& t) { return std::strcmp(t.name, "LootPickup_Material_Skeleton_Weakling_Bones") == 0; });
+        CHECK(PlantItems(static_cast<std::uint16_t>(&bones - LootTables::kTemplates)) == nullptr, "not in the table");
+        g_itemList = &g_emptyList;
+        LootRuntime::g_seen = nullptr;
+        g_seenBy.clear();
+        g_corpseDelayMs.store(1000);
+        g_world.entities.clear();
+    }
+
     // Something else happens to the body in any of the first 60 game ticks. Never a second loot event.
     void TestNoSecondLoot()
     {
@@ -10154,13 +10302,6 @@ namespace
 
     // ---- the exclusion list, whole stacks and the sight ray, through the stubs (CONTRACTS.md 9, 10.2, 10.3) ----
 
-    LootFilter::ItemFilter ListOf(std::uint32_t id)
-    {
-        LootFilter::ItemFilter list;
-        CHECK(LootFilter::Build(list, &id, 1, 1), "list");
-        return list;
-    }
-
     struct LooseRig
     {
         StubRig& rig;
@@ -10715,13 +10856,6 @@ namespace
         return LootCore::kVanilla;
     }
 
-    struct SeenBy
-    {
-        std::uint32_t player, item;
-        std::uint8_t verdict;
-    };
-    std::vector<SeenBy> g_seenBy;
-
     LootInteract::PlayerState* StateOf(std::uint32_t player)
     {
         for (LootInteract::PlayerState& p : LootInteract::g_players)
@@ -10737,9 +10871,7 @@ namespace
         {
             LootRuntime::g_policy = &WishPolicy;
             LootRuntime::g_maxPlayers = LootInteract::kMaxPlayers;
-            LootRuntime::g_seen = [](std::uint32_t player, const LootEngine::SeenItem& item) {
-                g_seenBy.push_back({ player, item.itemId, item.verdict });
-            };
+            LootRuntime::g_seen = &NoteSeenBy;
         }
         ~ManyPlayers()
         {
@@ -11342,6 +11474,7 @@ int main(int argc, char** argv)
     TestPassRules();
     TestCorpseTraces();
     TestNoSecondLoot();
+    TestSourceFilter();
     TestPlacedCorpses();
     TestChests();
     TestMovedChests();

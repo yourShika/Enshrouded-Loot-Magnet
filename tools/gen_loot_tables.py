@@ -16,6 +16,8 @@ docs/loot-menu.md sections 2.2-2.4 and 2.6. Inputs (tools/lootdata):
                         line: <guid16> | <name>. They get kFlagPet and are never touched.
   bait_templates.txt    loose items that are thrown taming bait (FoodBait component), one per line:
                         <guid16> | <name>. They become kThrownBaits; rows 1 and 2 never extend them.
+  plant_items.tsv       every item that a wild plant can give: guid16, name, item ids. They become
+                        kPlantItems. A plant that is not in it is left alone while the exclusion list has items.
 
 Only class "chest" rows are emitted from the chest list (chest_trigger is excluded in v1).
 The output is sorted by GUID bytes and deduplicated. The script fails (exit 1) when:
@@ -26,6 +28,7 @@ The output is sorted by GUID bytes and deduplicated. The script fails (exit 1) w
   - a pet GUID is not a creature of the tables,
   - a bait GUID is in the tables (the pass must not know it either),
   - chest_components.tsv does not list exactly the chests, or the split is not 21 fixed and 87 random,
+  - a plant with items is not a wild plant of the tables, has none or more than 3, or there are not exactly 247,
   - the counts differ from the expected ones (95 corpse, 857 creature, 249 wild plant,
     25 crop, 108 chest, 12 bait).
 
@@ -49,6 +52,7 @@ EXPECTED = {'corpse': 95, 'creature': 857, 'plant_wild': 249, 'plant_crop': 25, 
 EXPECTED_EXTRA_CREATURES = 7
 EXPECTED_BAITS = 12
 EXPECTED_FIXED_CHESTS = 21
+EXPECTED_PLANT_ITEMS = 247
 EXPECTED_RANDOM_CHESTS = 87
 
 KIND_CODE = {'corpse': 1, 'creature': 2, 'plant': 3, 'chest': 4}
@@ -245,6 +249,21 @@ def main():
     if counts != EXPECTED:
         fail('counts %r differ from the expected %r' % (counts, EXPECTED))
 
+    plant_items = {}
+    for number, line in enumerate(read_lines(os.path.join(DATA, 'plant_items.tsv')), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        cols = line.split('\t')
+        where = 'plant_items.tsv line %d' % number
+        if len(cols) != 3 or not re.fullmatch(r'[0-9A-F]{8}( [0-9A-F]{8}){0,2}', cols[2]):
+            fail('%s: expected a GUID, a name and 1 to 3 item ids' % where)
+        guid = parse_guid(cols[0], where)
+        if guid in plant_items or entries.get(guid, ('', '', 0))[:2] != ('plant', cols[1]) or entries[guid][2] & FLAG_CROP:
+            fail('%s: %s is listed twice or is not that wild plant' % (where, guid))
+        plant_items[guid] = cols[2].split()
+    if len(plant_items) != EXPECTED_PLANT_ITEMS:
+        fail('%d plants with items, expected %d' % (len(plant_items), EXPECTED_PLANT_ITEMS))
+
     ordered = sorted(entries.items(), key=lambda item: bytes.fromhex(item[0]))
     out = []
     out.append('#pragma once')
@@ -281,6 +300,7 @@ def main():
     out.append('    constexpr std::size_t kPetCount = %d;' % len(pets))
     out.append('    constexpr std::size_t kTemplateCount = %d;' % len(ordered))
     out.append('    constexpr std::size_t kThrownBaitCount = %d;' % len(baits))
+    out.append('    constexpr std::size_t kPlantItemsCount = %d;' % len(plant_items))
     out.append('')
     out.append('    // Thrown taming bait (tools/lootdata/bait_templates.txt): loose items rows 1 and 2 never extend.')
     out.append('    inline constexpr std::uint8_t kThrownBaits[kThrownBaitCount][16] = {')
@@ -294,6 +314,19 @@ def main():
         if '"' in name or '\\' in name or any(ord(c) < 32 or ord(c) > 126 for c in name):
             fail('name %r needs escaping' % name)
         out.append('        { { %s }, %d, %d, "%s" },' % (', '.join('0x%02X' % b for b in raw), KIND_CODE[kind], flags, name))
+    out.append('    };')
+    out.append('')
+    out.append('    // Every item that a wild plant can give, 0 = none. Sorted by the index in kTemplates.')
+    out.append('    struct PlantItems')
+    out.append('    {')
+    out.append('        std::uint16_t tmpl;')
+    out.append('        std::uint32_t items[3];')
+    out.append('    };')
+    out.append('    inline constexpr PlantItems kPlantItems[kPlantItemsCount] = {')
+    for index, (guid, _) in enumerate(ordered):
+        if guid in plant_items:
+            items = plant_items[guid] + ['00000000'] * (3 - len(plant_items[guid]))
+            out.append('        { %d, { %s } },' % (index, ', '.join('0x' + item for item in items)))
     out.append('    };')
     out.append('}')
     out.append('')

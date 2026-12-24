@@ -7,7 +7,7 @@ The chunks are single decompressed zstd chunks of enshrouded.kfc_resources (read
 cover all TemplateResource (0x39768775) and ActorSequenceResource (0x9FD4A561) blobs. The tool says which
 ones are missing. It never reads the game folder itself.
 
-It rebuilds chest_allowlist.tsv, chest_components.tsv, pet_templates.txt and bait_templates.txt.
+It rebuilds chest_allowlist.tsv, chest_components.tsv, pet_templates.txt, bait_templates.txt and plant_items.tsv.
 alc_tables.tsv comes from the AutolootCoop DLL and can't be rebuilt from game data: the tool checks every
 row of it (GUID, name, facts), and every row of extra_creatures.tsv. No listed chest lock may need more than
 the rights the pass needs, and no listed plant or body (except pets) may have a lock.
@@ -20,8 +20,8 @@ import re
 import struct
 import sys
 
-VERSION = '1317040|^/game38/branches/release_1.0|2026-12-02T16:26:28.209992Z'  # Steam build 27093864
-TEMPLATE, SEQUENCE = 0x39768775, 0x9FD4A561
+VERSION = '1326332|^/game38/branches/release_1.0|2026-12-15T11:32:45.315061Z'  # Steam build 27410447
+TEMPLATE, SEQUENCE, DEFAULT_ITEMS = 0x39768775, 0x9FD4A561, 0x3EB1BC48
 # Since build 27054636, templates have RuntimePickupItem. No template has PickupItem any more.
 PICKUP, OLD_PICKUP = 'RuntimePickupItem', 'PickupItem'
 CHEST_DENY = {'DestroyOnLoot', 'CreateItemLoot', 'TransformToLoot', 'CommerceInventory', 'UpgradeStorage',
@@ -48,7 +48,7 @@ REVIEWED_OUT = {
 PASS_RIGHTS, LOCK_SIZE, LOCK_PERMISSION = 0x0E, 0x100, 0x14
 COUNTS = {'corpse': 95, 'creature': 850, 'wild': 249, 'crop': 25, 'chest': 108, 'trigger': 16, 'extra': 7, 'pets': 27,
           'animal_saved': 59, 'pickups': 532, 'baits': 12, 'own_inventory': 6, 'actor_pickups': 28, 'exclude1': 252,
-          'exclude0': 147, 'no_override': 133, 'transforms': 105}
+          'exclude0': 147, 'no_override': 133, 'transforms': 105, 'plant_items': 247}
 
 problems = []
 
@@ -57,11 +57,12 @@ def check(ok, text):
     if not ok:
         problems.append(text)
         print('PROBLEM: ' + text)
+    return ok
 
 
 def fnv(text):
     value = 0x811C9DC5
-    for char in text.encode():
+    for char in text.encode() if isinstance(text, str) else text:
         value = ((value ^ char) * 0x01000193) & 0xFFFFFFFF
     return value
 
@@ -151,6 +152,20 @@ def transform_count(blob):
     return found
 
 
+def default_items(blob):
+    """The item ids of a default inventory: FNV-1a32 of the object id, which stands in front of it."""
+    rel, count = struct.unpack_from('<iI', blob, 4)
+    if rel != 0x20 or len(blob) != 0x24 + 40 * count:
+        sys.exit('bad default inventory')
+    items = []
+    for i in range(count):
+        at = 0x24 + 40 * i
+        item, = struct.unpack_from('<I', blob, at + 16)
+        check(item == fnv(blob[at:at + 16]), 'item %08X is not the hash of its object id' % item)
+        items.append(item)
+    return items
+
+
 def read_lines(folder, name):
     with open(os.path.join(folder, name), encoding='utf-8') as handle:
         return [line.rstrip('\r\n') for line in handle]
@@ -183,6 +198,7 @@ def main():
     pack = Pack(kfc, chunk_dir)
     check(pack.version == VERSION, 'the game data is %s, reviewed was %s' % (pack.version, VERSION))
     template_rows, sequence_rows = pack.resources(TEMPLATE), pack.resources(SEQUENCE)
+    inventory_rows = {guid: (offset, size) for guid, offset, size in pack.resources(DEFAULT_ITEMS)}
     missing = pack.missing(template_rows + sequence_rows)
     if missing:
         sys.exit('missing chunks: ' + ' '.join(str(n) for n in missing))
@@ -255,6 +271,25 @@ def main():
     def of(kind):
         return {guid for guid, value in table.items() if value == kind}
 
+    # What a wild plant can give. One with another source of items is left out.
+    out = ['# guid16(raw, as at *(entity+0x28))\ttemplate\titem ids']
+    for guid in sorted(of('wild'), key=lambda g: names[g]):
+        if has(guid, 'Inventory') or has(guid, 'ResourceNodePickupDrops') or has(guid, 'RandomLoot'):
+            continue
+        inventory, pickup = get(guid, 'DefaultInventory')[:16].hex(), get(guid, PICKUP)
+        items = set()
+        if inventory != '0' * 32:
+            row = [(guid,) + inventory_rows[inventory]]
+            if pack.missing(row):
+                sys.exit('missing chunks: ' + ' '.join(str(n) for n in pack.missing(row)))
+            items |= set(default_items(pack.read(*inventory_rows[inventory])))
+        if pickup is not None:
+            items.add(struct.unpack_from('<I', pickup)[0])
+        if check(1 <= len(items) <= 3 and 0 not in items, '%s gives %r' % (names[guid], items)):
+            out.append('%s\t%s\t%s' % (guid, names[guid], ' '.join('%08X' % item for item in sorted(items))))
+    write(out_dir, 'plant_items.tsv', out)
+    have['plant_items'] = len(out) - 1
+
     listed = of('creature')
     check(sum(has(g, 'Inventory') for g in of('corpse')) == 92, 'not 92 corpse containers with Inventory')
     check(not any(has(g, PICKUP) for g in of('corpse')), 'a corpse container is a pickup')
@@ -309,7 +344,7 @@ def main():
 
     for name in sorted(set(have) | set(COUNTS)):
         check(have[name] == COUNTS.get(name), 'count %s: %d, expected %s' % (name, have[name], COUNTS.get(name)))
-    for label in ('chest_allowlist.tsv', 'chest_components.tsv', 'pet_templates.txt', 'bait_templates.txt'):
+    for label in ('chest_allowlist.tsv', 'chest_components.tsv', 'pet_templates.txt', 'bait_templates.txt', 'plant_items.tsv'):
         same = read_lines(data, label) == read_lines(out_dir, label)
         check(same, '%s differs from the game data' % label)
         print('%s: %s' % (label, 'identical' if same else 'DIFFERENT'))
