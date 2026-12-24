@@ -78,6 +78,20 @@ function Test-NoLocalPaths([string]$path) {
     }
 }
 
+# The arguments of loot_core_test, and which of its exe tests they leave out.
+function Get-CoreTestPlan([string[]]$exeArgs, [string]$gameExe, [string]$serverExe) {
+    $notRun = @()
+    [string[]]$arguments = if ($exeArgs.Count -gt 0) { $exeArgs } else { "--no-exe" }
+    foreach ($exe in $gameExe, $serverExe | Where-Object { $_ }) { $arguments += "--entries", $exe }
+    # The run with the copies tests the helper functions of every copy itself.
+    if ($arguments -contains "--no-exe") {
+        $notRun += "loot_core_test: plan, conflict and drift tests with the seven exe copies (-ExeArgs, tests\README.md)"
+        if (-not $gameExe) { $notRun += "loot_core_test: changed helper functions in the client (-GameExe)" }
+        if (-not $serverExe) { $notRun += "loot_core_test: changed helper functions in the server (-ServerExe)" }
+    }
+    return @{ Arguments = $arguments; NotRun = $notRun }
+}
+
 # --- 1. Frozen SDK
 Write-Host "== sdk\SHA256SUMS" -ForegroundColor Cyan
 foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $root "sdk\SHA256SUMS")) | Where-Object { $_.Trim() }) {
@@ -150,14 +164,9 @@ else {
     Invoke-Checked "cl loot_core_test" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ $($sources -join ' ') /Fe:build\tests\loot_core_test.exe" }
     Invoke-Checked "cl plan_check" { cmd /c "`"$vcvars`" >nul && cl $common /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe" }
 
-    [string[]]$testArgs = @("--no-exe")
-    foreach ($exe in $GameExe, $ServerExe | Where-Object { $_ }) { $testArgs += "--entries", $exe }
-    if ($ExeArgs.Count -gt 0) { $testArgs = $ExeArgs }
-    else {
-        $notRun += "loot_core_test: plan, conflict and drift tests with the seven exe copies (-ExeArgs, tests\README.md)"
-        if (-not $GameExe) { $notRun += "loot_core_test: changed helper functions in the client (-GameExe)" }
-        if (-not $ServerExe) { $notRun += "loot_core_test: changed helper functions in the server (-ServerExe)" }
-    }
+    $plan = Get-CoreTestPlan $ExeArgs $GameExe $ServerExe
+    $notRun += $plan.NotRun
+    [string[]]$testArgs = $plan.Arguments
     Invoke-Checked "loot_core_test $($testArgs -join ' ')" { & (Join-Path $tests "loot_core_test.exe") @testArgs }
     if ($GameExe) {
         Invoke-Checked "plan_check (game exe, read only)" { & (Join-Path $tests "plan_check.exe") $GameExe }
