@@ -4,6 +4,7 @@
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include tests\loot_core_test.cpp src\loot\loot_plan.cpp
 //      src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp
 //      src\loot\loot_mode.cpp src\loot\loot_identity.cpp src\loot\loot_engine.cpp tests\stubs\settings_v1.cpp
+//      tests\stubs\corpse_rules_v1.cpp
 //      /Fe:build\tests\loot_core_test.exe
 // Run:
 //   build\tests\loot_core_test.exe <exe of 27093864> --prev <exe of 27063612> --prev <exe of 27054636>
@@ -31,6 +32,7 @@
 
 #include "menu/menu_state.h"
 #include "rework/local_player_layout.h"
+#include "stubs/corpse_rules_v1.h"
 #include "stubs/settings_v1.h"
 
 #include <bcrypt.h>
@@ -4628,6 +4630,7 @@ namespace
     {
         std::uint32_t target, acceptedId;
         std::uint32_t tick;
+        std::uint32_t now;
     };
 
     struct FakeWorld
@@ -4651,7 +4654,7 @@ namespace
         std::vector<std::uint32_t> queried;
         // What the mod sent so far, and what the player got.
         int accepts = 0, loots = 0, bypasses = 0, acceptsOf[8000] = {}, lootsOf[8000] = {};
-        std::vector<LootSeen> seen;
+        std::vector<LootSeen> seen, seenAccepts;
         std::map<std::uint32_t, std::uint32_t> bag; // item id -> count
         std::uint32_t bagRoom = 0xFFFFFFFF;         // how many single items still fit
         std::uint32_t now = 0, lastPass = 0, tick = 1000;
@@ -4872,6 +4875,7 @@ namespace
             REQUIRE(p == player && (target < 8000 || (target & kSceneBit) != 0), "accept event of the local player");
             ++g_world.accepts;
             ++g_world.acceptsOf[target % 8000];
+            g_world.seenAccepts.push_back(LootSeen{ target, offerId, g_world.tick, g_world.now });
             FakeEntity* e = EntityById(target);
             if (e == nullptr || !e->hasOffer || e->offer[0x2D] == 0 || g_world.ignoreAccepts)
                 continue;
@@ -4921,7 +4925,7 @@ namespace
             ++g_world.loots;
             ++g_world.lootsOf[target % 8000];
             g_world.bypasses += ev[0x78] != 0 ? 1 : 0;
-            g_world.seen.push_back(LootSeen{ target, acceptedId, g_world.tick });
+            g_world.seen.push_back(LootSeen{ target, acceptedId, g_world.tick, g_world.now });
             FakeEntity* e = EntityById(target);
             if (e == nullptr || !e->hasOffer)
                 continue;
@@ -4993,6 +4997,58 @@ namespace
     }
     void RunCheck(std::uint32_t now, std::uint32_t tick) { LootInteract::CheckResults(PassCall(now, tick), Me()); }
 
+    double DistanceTo(const FakeEntity& e)
+    {
+        double sum = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            const double d = static_cast<double>(e.transform[k] - g_playerAt[k]) / static_cast<double>(kMetre);
+            sum += d * d;
+        }
+        return std::sqrt(sum);
+    }
+
+    // The pass of version 1.0.0 instead of ours, for the simulation: bodies only, all within the radius.
+    CorpseRulesV1::Player* g_oldRules = nullptr;
+    void OldPass()
+    {
+        std::vector<CorpseRulesV1::Body> bodies;
+        const auto add = [&](FakeEntity* e) {
+            const double distance = DistanceTo(*e);
+            if (!(distance <= g_corpseRadius.load()) ||
+                std::any_of(bodies.begin(), bodies.end(), [e](const CorpseRulesV1::Body& b) { return b.id == e->id; }))
+                return;
+            CorpseRulesV1::Body body{ e->id, {} };
+            CorpseRulesV1::Observation& o = body.seen;
+            o.offerPresent = e->hasOffer;
+            o.active2D = e->offer[0x2D];
+            o.state2E = e->offer[0x2E];
+            std::memcpy(&o.owner, e->offer + 0x18, 4);
+            std::memcpy(&o.acceptedId, e->offer + 0x24, 4);
+            std::memcpy(&o.currentId, e->offer + 0x28, 4);
+            o.foreignOwner = o.owner != 0 && o.owner != kPlayer;
+            o.inventory = e->hasInventory;
+            o.pickupKnown = true;
+            o.pickupItem = e->hasPickup;
+            o.setupDone = e->hasSetup;
+            o.dead = !e->hasActor || e->dead;
+            bodies.push_back(body);
+        };
+        for (bool FakeEntity::*query : { &FakeEntity::inInventory, &FakeEntity::inDol, &FakeEntity::inDead })
+            for (FakeEntity* e : g_world.entities)
+                if (e->*query)
+                    add(e);
+        for (const CorpseRulesV1::Event& event : g_oldRules->Pass(g_world.now, bodies))
+        {
+            g_world.storage.emplace_back(std::size_t{ 0x80 }, std::uint8_t{ 0 });
+            std::uint8_t* ev = g_world.storage.back().data();
+            const std::uint32_t words[3] = { kPlayer, event.body, event.offerId };
+            std::memcpy(ev + 8, words, sizeof(words));
+            ev[0x14] = 1;
+            (event.type == CorpseRulesV1::kActAccept ? g_world.acceptEvents : g_world.lootEvents).push_back(ev);
+        }
+    }
+
     // One server tick of 1/60 s, in the game's order: loot events, rolls, our pass, accepts.
     void GameTick()
     {
@@ -5027,12 +5083,17 @@ namespace
         }
         {
             const std::size_t before = g_world.acceptEvents.size() + g_world.lootEvents.size();
-            if (g_uiOpen.load() == 0) // the wrapper's own check
+            if (g_oldRules != nullptr)
+            {
+                if (area)
+                    OldPass();
+            }
+            else if (g_uiOpen.load() == 0) // the wrapper's own check
                 RunPass(g_world.now, g_world.tick, true);
             REQUIRE(g_world.acceptEvents.size() + g_world.lootEvents.size() - before <= LootInteract::kEventsPerPass,
                 "at most 2 events per pass");
         }
-        if (g_uiOpen.load() == 0)
+        if (g_uiOpen.load() == 0 && g_oldRules == nullptr)
             RunCheck(g_world.now, g_world.tick);
         ProcessAccepts(kPlayer);
     }
@@ -5940,6 +6001,200 @@ namespace
     }
 
     // Build 27054636 (9.11): two pickup components, missing accessors, rights and locks.
+    // How the traces of the simulation went, in ms.
+    struct TraceResult
+    {
+        std::vector<std::uint32_t> accept, loot; // since the body was ready and in reach, only counting time in reach
+        int bodies = 0, missed = 0, twice = 0;
+        static std::uint32_t At(std::vector<std::uint32_t> v, double part)
+        {
+            if (v.empty())
+                return 0;
+            std::sort(v.begin(), v.end());
+            return v[static_cast<std::size_t>(std::ceil(part * static_cast<double>(v.size() - 1)))];
+        }
+    };
+
+    // The same traces with the rules of 1.0.0 and with the current ones.
+    void TestCorpseTraces()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0); // extra_corpse_delay_s, default
+        static FakeEntity bodies[30];
+        const auto place = [](int i, double metres) { bodies[i].transform[0] = g_playerAt[0] + static_cast<std::int64_t>(metres * static_cast<double>(kMetre)); };
+
+        enum Trace { kFresh, kOld, kTen, kThirty, kBlocked, kReturning, kLostConfirmation, kRunPast, kTraces };
+        static const char* const names[kTraces] = { "fresh kill", "old corpse", "10 at once", "30 at once", "1 blocked, 5 free", "leaves and returns",
+            "confirmation lost", "run past 10" };
+        std::printf("corpse simulation (ms in reach; median/p95/max)\n  %-20s %-7s %-18s %-18s %5s %6s\n", "trace", "rules", "to accept",
+            "to loot event", "n", "failed");
+        for (int trace = 0; trace < kTraces; ++trace)
+        {
+            TraceResult results[3]; // 1.0.0, now, now with fast_second_phase
+            for (int rules = 0; rules < 3; ++rules)
+            {
+                TraceResult& result = results[rules];
+                g_fastSecondPhase.store(rules == 2 ? 1u : 0u);
+                const int count = trace == kThirty ? 30 : trace == kTen || trace == kRunPast ? 10 : trace == kBlocked ? 6 : 1;
+                for (int run = 0; run < 36; ++run)
+                {
+                    const bool creature = trace == kFresh || run % 2 != 0;
+                    std::vector<FakeEntity*> entities;
+                    std::vector<double> at;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        bodies[i] = creature ? Creature(kCreatureName, 500 + i, 100) : Container(kCorpseName, 500 + i, 100);
+                        if (trace != kFresh && creature) // it has been lying there for a while
+                        {
+                            bodies[i].setupTicks = 0;
+                            bodies[i].hasInventory = bodies[i].hasSetup = true;
+                            bodies[i].setup[0x53] = 1;
+                            FillDefaults(bodies[i]);
+                        }
+                        bodies[i].hasPickup = trace == kBlocked && i == 0; // never ready, and the nearest
+                        at.push_back(trace == kRunPast ? 8.0 + 1.5 * i : 1.0 + 4.5 * ((i * 7) % count) / count);
+                        entities.push_back(&bodies[i]);
+                    }
+                    StartWorld(entities);
+                    CorpseRulesV1::Player old(kPlayer);
+                    g_oldRules = rules == 0 ? &old : nullptr;
+                    for (int i = 0; i < 20 + run; ++i) // any place in the time between two passes
+                        GameTick();
+                    std::vector<std::uint32_t> inReach(count, 0), acceptAt(count, 0), lootAt(count, 0);
+                    std::vector<int> removed(count, 0);
+                    const std::uint32_t start = g_world.now;
+                    for (std::uint32_t last = start; last - start < 60000;)
+                    {
+                        const std::uint32_t ms = g_world.now - start;
+                        g_world.ignoreAccepts = trace == kLostConfirmation && g_world.accepts == 0;
+                        for (int i = 0; i < count; ++i)
+                        {
+                            // Away for 2 s after 200 ms, or passed at 6 m/s.
+                            const double metres = trace == kReturning && ms >= 200 && ms < 2200 ? 100.0
+                                : trace == kRunPast ? std::abs(at[i] - ms * 0.006) : at[i];
+                            place(i, metres);
+                        }
+                        const std::size_t accepts = g_world.seenAccepts.size(), loots = g_world.seen.size();
+                        GameTick();
+                        for (int i = 0; i < count; ++i)
+                            if (bodies[i].hasSetup && DistanceTo(bodies[i]) <= g_corpseRadius.load())
+                                inReach[i] += g_world.now - last;
+                        for (std::size_t k = accepts; k < g_world.seenAccepts.size(); ++k)
+                            if (std::uint32_t& t = acceptAt[g_world.seenAccepts[k].target - 500]; t == 0)
+                                t = inReach[g_world.seenAccepts[k].target - 500];
+                        for (std::size_t k = loots; k < g_world.seen.size(); ++k)
+                            if (std::uint32_t& t = lootAt[g_world.seen[k].target - 500]; t == 0)
+                                t = inReach[g_world.seen[k].target - 500];
+                        last = g_world.now;
+                    }
+                    g_oldRules = nullptr;
+                    for (int i = trace == kBlocked ? 1 : 0; i < count; ++i)
+                    {
+                        const std::uint32_t id = 500 + i;
+                        ++result.bodies;
+                        const int loots = g_world.lootsOf[id];
+                        result.twice += loots > 1 || Bag(100 + id) > 5 || Bag(50000 + id) > 1 ? 1 : 0;
+                        result.missed += loots == 0 || Bag(100 + id) != 5 ? 1 : 0;
+                        if (acceptAt[i] != 0)
+                            result.accept.push_back(acceptAt[i]);
+                        if (lootAt[i] != 0)
+                            result.loot.push_back(lootAt[i]);
+                    }
+                    if (trace == kBlocked)
+                        CHECK(g_world.acceptsOf[500] == 0 && g_world.lootsOf[500] == 0, "the blocked one gets no event");
+                }
+                char accept[32], loot[32];
+                std::snprintf(accept, sizeof(accept), "%u/%u/%u", TraceResult::At(result.accept, 0.5), TraceResult::At(result.accept, 0.95),
+                    TraceResult::At(result.accept, 1));
+                std::snprintf(loot, sizeof(loot), "%u/%u/%u", TraceResult::At(result.loot, 0.5), TraceResult::At(result.loot, 0.95),
+                    TraceResult::At(result.loot, 1));
+                std::printf("  %-20s %-7s %-18s %-18s %5d %6d\n", names[trace], rules == 0 ? "1.0.0" : rules == 1 ? "2.0.0" : "+fast", accept, loot,
+                    result.bodies, result.missed);
+                CHECK(result.twice == 0, "%s, rules %d: no body gives twice", names[trace], rules);
+            }
+            const TraceResult &old = results[0], &now = results[1], &fast = results[2];
+            CHECK(now.missed <= old.missed && fast.missed <= now.missed && (trace == kRunPast || now.missed == 0), "%s: %d, %d, %d bodies missed",
+                names[trace], old.missed, now.missed, fast.missed);
+            for (double part : { 0.5, 0.95, 1.0 })
+                CHECK(TraceResult::At(now.accept, part) < TraceResult::At(old.accept, part) &&
+                        (trace == kRunPast || TraceResult::At(now.loot, part) < TraceResult::At(old.loot, part)) &&
+                        TraceResult::At(fast.loot, part) <= TraceResult::At(now.loot, part), "%s: faster than 1.0.0 (%.2f)", names[trace], part);
+            if (trace == kOld)
+                CHECK(TraceResult::At(now.accept, 1) <= 150 && TraceResult::At(old.accept, 0) >= 1000,
+                    "an old corpse is accepted within 150 ms, at least 1,000 before");
+        }
+        g_fastSecondPhase.store(0);
+        g_corpseDelayMs.store(1000);
+    }
+
+    // Something else happens to the body in any of the first 60 game ticks. Never a second loot event.
+    void TestNoSecondLoot()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        g_missingAccessors.store(0);
+        g_corpseDelayMs.store(0);
+        static FakeEntity e;
+        enum Case { kOwnE, kOtherPlayer, kReusedId, kNewWorld, kCases };
+        for (std::uint32_t fast = 0; fast < 2; ++fast)
+            for (int what = 0; what < kCases; ++what)
+                for (int creature = 0; creature < 2; ++creature)
+                    for (int at = 0; at < 60; ++at)
+                    {
+                        g_fastSecondPhase.store(fast);
+                        e = creature != 0 ? Creature(kCreatureName, 600, 2) : Container(kCorpseName, 600, 2);
+                        StartWorld({ &e });
+                        g_worldGeneration.store(1);
+                        for (int i = 0; i < at; ++i)
+                            GameTick();
+                        const int accepts = g_world.accepts, loots = g_world.loots;
+                        const std::uint32_t bag = Bag(700);
+                        // Everything that the game has already been sent gets there first.
+                        const bool pending = !g_world.lootEvents.empty();
+                        std::uint32_t current = 0;
+                        std::memcpy(&current, e.offer + 0x28, 4);
+                        if (what == kOwnE || what == kOtherPlayer) // the key: accept, and that player takes it all
+                        {
+                            const std::uint32_t player = what == kOwnE ? kPlayer : 9u, next = current + 1;
+                            if (what == kOtherPlayer)
+                                g_ring.Record(player, g_world.now, g_playerAt);
+                            std::memcpy(e.offer + 0x18, &player, 4);
+                            std::memcpy(e.offer + 0x24, &current, 4);
+                            std::memcpy(e.offer + 0x28, &next, 4);
+                        }
+                        else if (what == kReusedId) // gone, and the id belongs to something else
+                            e = creature != 0 ? Container(kCorpseName, 600, 2) : Creature(kCreatureName, 600, 2);
+                        else
+                        {
+                            g_worldGeneration.store(2);
+                            g_world.lootEvents.clear(); // the old world takes them along
+                            e = creature != 0 ? Creature(kCreatureName, 600, 2) : Container(kCorpseName, 600, 2);
+                        }
+                        Play(40000);
+                        const int after = g_world.loots - loots;
+                        if (what == kOwnE || what == kOtherPlayer)
+                        {
+                            CHECK(g_world.loots <= 1 && Bag(700) <= 5, "case %d at tick %d: %d loot events", what, at, g_world.loots);
+                            if (accepts != 0 && loots == 0 && !pending)
+                                CHECK(after == 0, "case %d at tick %d: the accept is not ours any more, no loot event", what, at);
+                            if (what == kOtherPlayer)
+                                CHECK(g_world.accepts == accepts, "tick %d: no accept while another player has it open", at);
+                        }
+                        else
+                            CHECK(after <= (pending && what == kReusedId ? 2 : 1) && g_world.accepts - accepts <= 1 && Bag(700) - bag <= 5 &&
+                                    (after == 0 || g_world.accepts > accepts || pending),
+                                "case %d at tick %d: %d accepts, %d loot events for the new one", what, at, g_world.accepts - accepts, after);
+                    }
+        g_worldGeneration.store(1);
+        g_fastSecondPhase.store(0);
+        g_corpseDelayMs.store(1000);
+        g_ring.Clear();
+    }
+
     void TestPassRules()
     {
         using namespace LootRuntime;
@@ -11085,6 +11340,8 @@ int main(int argc, char** argv)
     TestInteractPass();
     TestBodies();
     TestPassRules();
+    TestCorpseTraces();
+    TestNoSecondLoot();
     TestPlacedCorpses();
     TestChests();
     TestMovedChests();
