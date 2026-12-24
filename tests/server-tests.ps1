@@ -87,7 +87,12 @@ if (Test-Wanted "world") {
 }
 if ((Test-Wanted "dll") -or (Test-Wanted "engine")) {
     $msbuild = Join-Path $env:VSINSTALLDIR "MSBuild\Current\Bin\MSBuild.exe"
+    # The options of build-release.ps1: the release DLL lies at the same place and must not change.
+    $env:_CL_ = "/Brepro /d1trimfile:`"$root\\`""
+    $env:_LINK_ = "/Brepro"
     Invoke-Checked "MSBuild loot_server.vcxproj" $msbuild @("loot_server.vcxproj", "/p:Configuration=Release", "/p:Platform=x64", "/nologo", "/v:minimal", "/m:1", "/nr:false")
+    $env:_CL_ = $null
+    $env:_LINK_ = $null
     $dll = Join-Path $root "build\x64\Release\server\loot_server.dll"
 }
 if (Test-Wanted "dll") {

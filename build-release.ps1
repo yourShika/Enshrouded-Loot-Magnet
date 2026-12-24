@@ -128,6 +128,8 @@ foreach ($project in Get-ChildItem -LiteralPath $root -Filter "loot_*.vcxproj" -
     if (-not (Test-Path -LiteralPath $target)) { throw "missing $target" }
     $dlls[$project.BaseName] = $target
 }
+$built = @{}
+foreach ($name in $dlls.Keys) { $built[$name] = (Get-FileHash -LiteralPath $dlls[$name]).Hash }
 $env:_CL_ = $null
 $env:_LINK_ = $null
 
@@ -203,6 +205,11 @@ else {
     }
     if (-not $dlls["loot_server"]) { $notRun += "the server part (this tree has none)" }
     $notRun += "by hand: tests\ui\two_layers_gpu.cpp (needs a graphics card), tests\ui-tests.ps1 -GameDir (the game's real item data)"
+}
+
+# The tests build some DLLs again at the same place. What was checked above must be what is packed.
+foreach ($name in $dlls.Keys) {
+    if ((Get-FileHash -LiteralPath $dlls[$name]).Hash -ne $built[$name]) { throw "the tests changed $($dlls[$name])" }
 }
 
 # --- 5. Zips

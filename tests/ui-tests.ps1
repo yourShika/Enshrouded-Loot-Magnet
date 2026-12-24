@@ -123,7 +123,12 @@ if (Test-Wanted "chain") {
 }
 if (Test-Wanted "layer") {
     $msbuild = Join-Path $env:VSINSTALLDIR "MSBuild\Current\Bin\MSBuild.exe"
+    # The options of build-release.ps1: the release DLL lies at the same place and must not change.
+    $env:_CL_ = "/Brepro /d1trimfile:`"$root\\`""
+    $env:_LINK_ = "/Brepro"
     Invoke-Checked "MSBuild loot_layer.vcxproj" $msbuild @("loot_layer.vcxproj", "/p:Configuration=Release", "/p:Platform=x64", "/nologo", "/v:minimal", "/m:1", "/nr:false")
+    $env:_CL_ = $null
+    $env:_LINK_ = $null
     Invoke-Compile "layer_dll_test.exe" @("tests\ui\layer_dll_test.cpp") @() @("version.lib")
     if (-not $BuildOnly) { Invoke-Checked "layer_dll_test" "$out\layer_dll_test.exe" @("$root\build\layer") }
 }
