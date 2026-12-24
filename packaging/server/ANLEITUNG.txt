@@ -6,8 +6,9 @@ Der Server-Teil sammelt auf deinem eigenen Server für einzelne Spieler automati
 ein. Nur für Spieler, die das wollen und die du dafür freigegeben hast. Für alle
 anderen ändert sich nichts. Niemand muss an seinem Spiel etwas installieren.
 
-VERSUCH: Dieser Teil ist noch nicht auf einem laufenden Server geprüft. Sichere
-vorher den Spielstand des Servers und probiere ihn erst mit einer Kopie aus.
+VERSUCH: Dieser Teil lief bisher nur auf einer Kopie des Servers ohne Spieler. Mit
+echten Spielern ist er noch nicht geprüft. Sichere vorher den Spielstand des Servers
+und probiere ihn erst mit einer Kopie aus.
 
 Installieren
 1. Den Server beenden und seinen Spielstand sichern.

@@ -8,6 +8,11 @@ Schalter. Was du nicht haben willst, setzt du auf die Ausschlussliste.
 Er wirkt in deiner eigenen Welt, allein oder als Gastgeber, und nur für dich.
 Mitspieler brauchen nichts zu installieren. Andere Mods sind nicht nötig.
 
+Du brauchst
+- Den Enshrouded Launcher und den Enshrouded Modloader. Den Modloader installierst
+  du zuerst, auf demselben Weg wie dieses Paket.
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+
 Installieren
 1. Enshrouded beenden.
 2. AutolootCoop entfernen, falls du es benutzt. Beide ändern dieselben Stellen im

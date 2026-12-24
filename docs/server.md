@@ -4,8 +4,8 @@ Der Server-Teil (`loot_server.dll`) sammelt auf einem Dedicated Server automatis
 das wollen und die der Verwalter dafür freigegeben hat. Für alle anderen ändert sich nichts. Auf den PCs der
 Spieler muss nichts installiert sein.
 
-**Stand: Versuch.** Geprüft ist der Teil bisher nur ohne laufenden Server: am Programmcode des Servers und mit
-nachgestellten Spielern. Was das heißt, steht unter [Was geprüft ist](#was-geprüft-ist).
+**Stand: Versuch.** Der Teil lief bisher auf einer Kopie des Servers ohne Spieler. Das Einsammeln ist nur mit
+nachgestellten Spielern geprüft, mit echten noch nicht. Was das heißt, steht unter [Was geprüft ist](#was-geprüft-ist).
 
 ## Installieren
 
@@ -186,8 +186,9 @@ den Server ohne Mods. Der Mod schreibt nichts in den Spielstand; was schon einge
 
 | Was | Stand |
 |---|---|
-| Windows, Server-Version 27410843: alle nötigen Stellen gefunden, Änderungen nur dort | am Programmcode geprüft, ohne laufenden Server |
-| Spielclient: abgelehnt, nichts geändert | ebenso geprüft |
+| Windows, Server-Version 27410843: alle nötigen Stellen gefunden, Änderungen nur dort | am Programmcode geprüft; auf einer laufenden Kopie des Servers wurden alle Stellen gefunden |
+| Start, Übernahme geänderter Freigaben, Radien und Ausschlüsse, beschädigte Datei, geordnetes Beenden | auf einer laufenden Kopie des Servers ohne Spieler geprüft |
+| Spielclient: abgelehnt, nichts geändert | am Programmcode geprüft, ohne laufendes Spiel |
 | Serverdatei, in der eine der Stellen oder Funktionen anders ist, die der Mod ändert oder aufruft: abgelehnt, nichts geändert | ebenso geprüft, für jede davon einzeln |
 | Regeln, Freigaben, Ausschlusslisten, mehrere Spieler, Wiederverbinden | mit nachgestellten Spielern geprüft |
 | Einsammeln auf einem laufenden Server, mit echten Mitspielern | implementiert, Live-Test offen |
