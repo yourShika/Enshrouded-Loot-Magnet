@@ -16,8 +16,9 @@
        and a .sha256.txt for each. esl.mod.json is made from packaging\...\esl.mod.template.json, the
        version and the hashes of all files.
 
-  The version has one source: assets\loot_mod\mod.json. The same commit gives the same zips, byte by
-  byte: the DLLs are linked with /Brepro, text files get LF line ends, entries a fixed time stamp.
+  The version has one source: assets\loot_mod\mod.json. With the same compiler version, the same commit
+  gives the same zips, byte by byte, in any folder: the DLLs are built with /Brepro and /d1trimfile,
+  text files get LF line ends, entries a fixed time stamp.
 
 .PARAMETER SkipTests    Build and pack only.
 .PARAMETER NoZip        Do not pack.
@@ -91,8 +92,10 @@ if ($LowPriority) {
     (Get-Process -Id $PID).PriorityClass = "Idle"
     $parallel = @("/m:1", "/nr:false", "/p:CL_MPCount=1")
 }
-# No time stamps in objects and DLLs, for every project: the compiler and the linker read these.
-$env:_CL_ = "/Brepro"
+# No time stamps in objects and DLLs, for every project: the compiler and the linker read these. The
+# compiler names each anonymous namespace after the full path of its file, and the order of the functions
+# depends on that name: /d1trimfile takes the folder of this checkout off the path.
+$env:_CL_ = "/Brepro /d1trimfile:`"$root\\`""
 $env:_LINK_ = "/Brepro"
 
 $dlls = @{}
