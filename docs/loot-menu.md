@@ -3935,9 +3935,13 @@ How long the next one waits (`TakeWait`, one record per player):
   ran for this player counts with its real time, but with 50 ms at most. So a hitch, a pause or a slow
   server can't end the wait: at least 20 ticks must really have run. The first design took 250 ms of real
   time, and a hitch between the event and the arrival could cost the rest of a stack.
-- As long as another item waits, the last one gets no second event. If it never goes, it is left alone for
-  5 s, then tried again. So it holds up the others for a second at most (16 ms per tick; 6 s at 300 ms per
-  tick), not for as long as the player stands next to it.
+- As long as another item waits, the last one gets no second event. If it never goes, it is left, and all
+  items that were not tried yet go first. It is tried again when none of them has asked for 500 ms
+  (`kTakeTurnMs`) and its pause is over: 5 s, twice as long after each further try, up to 80 s. These times
+  count like the 1000 ms. So each item that never goes holds up the others once, for about a second (16 ms
+  per tick; 6 s at 300 ms per tick), however many there are, and an item that drops later waits for one of
+  them at most. This works for up to 64 such items per player (`kTakeLeft`), and for up to 23 that only the
+  larger radius reaches, because one call looks at 24 candidates. With more, the others may never get a turn.
 - While the key is held, the mod only remembers what the game takes last. The first item after that waits
   for it.
 - The records are for 16 players. If none is free, nothing is taken in this call, so nothing can be lost.

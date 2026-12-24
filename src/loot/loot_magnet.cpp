@@ -658,23 +658,52 @@ namespace LootRuntime
         m_tookNow = false;
         if (counted && gameTick == m_gameTick) // without the tick, each call is one
             return;
-        const std::uint32_t ms = TickAge(now, m_tickMs);
+        const std::uint32_t age = TickAge(now, m_tickMs);
+        const std::uint32_t ms = age < kTakeTickMs ? age : kTakeTickMs;
+        m_clockMs += ms;
         if (m_waitedMs < kTakeWaitMs)
-            m_waitedMs += ms < kTakeTickMs ? ms : kTakeTickMs;
+            m_waitedMs += ms;
         m_gameTick = gameTick;
         m_tickMs = now;
     }
 
-    bool TakeWait::MayTake(std::uint32_t id, std::uint32_t now, ExistsFn exists, const void* world, bool& waits)
+    TakeWait::Left* TakeWait::FindLeft(std::uint32_t id)
+    {
+        for (Left& left : m_left)
+            if (left.id == id && id != 0)
+                return &left;
+        return nullptr;
+    }
+
+    void TakeWait::Leave()
+    {
+        Left* left = FindLeft(m_id);
+        if (left == nullptr)
+        {
+            left = &m_left[m_nextLeft++ % kTakeLeft];
+            *left = Left{ m_id, 0, kTakeRetryMs };
+        }
+        else if (left->pauseMs < kTakeRetryMaxMs)
+            left->pauseMs *= 2;
+        left->ms = m_clockMs;
+        m_id = 0;
+    }
+
+    bool TakeWait::MayTake(std::uint32_t id, ExistsFn exists, const void* world, bool& waits)
     {
         waits = false;
-        for (const Left& left : m_left)
-            if (left.id == id && left.id != 0 && TickAge(now, left.ms) < kTakeRetryMs)
-                return false;
-        if (m_id == 0)
-            return true;
         const bool same = m_id == id;
         if (same && !m_wanted)
+            return true;
+        if (!same)
+        {
+            const Left* left = FindLeft(id);
+            if (left == nullptr)
+                m_askedMs = m_clockMs;
+            else if (m_clockMs - left->ms < left->pauseMs || m_clockMs - m_askedMs < kTakeTurnMs)
+                return false;
+        }
+        if (m_id == 0)
             return true;
         if (!m_tookNow) // else canTake has not seen what is on its way, gone or not
         {
@@ -685,8 +714,7 @@ namespace LootRuntime
             }
             if (m_waitedMs >= kTakeWaitMs)
             {
-                m_left[m_nextLeft++ % 4] = Left{ m_id, now };
-                m_id = 0;
+                Leave();
                 return !same;
             }
         }
@@ -1144,12 +1172,12 @@ namespace
     }
 
     // One take at a time (TakeWait). False: this item waits, without any back-off.
-    bool MayTakeNow(Watch& watch, std::uint32_t id, std::uint32_t now)
+    bool MayTakeNow(Watch& watch, std::uint32_t id)
     {
         if (g_protectStacks.load(std::memory_order_relaxed) == 0)
             return true;
         bool waits = true;
-        if (watch.takes != nullptr && watch.takes->wait.MayTake(id, now, &StillThere, watch.call.context, waits))
+        if (watch.takes != nullptr && watch.takes->wait.MayTake(id, &StillThere, watch.call.context, waits))
             return true;
         if (waits)
         {
@@ -1359,7 +1387,7 @@ extern "C" int LootNearDecision(std::uint32_t id)
         entry->missed = 0; // in sight and it fits: no back-off
         if (!LooseStillAllowed(*entry))
             decision = 0; // the event is dropped; from the next call on, the game decides alone
-        else if (watch != nullptr && !MayTakeNow(*watch, id, now))
+        else if (watch != nullptr && !MayTakeNow(*watch, id))
             decision = 0;
         else if (LooseCache::AllowTake(*entry, now))
         {
@@ -1429,7 +1457,7 @@ extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float dis
     }
     if (distance < kNearTakeM)
     {
-        if (!MayTakeNow(*watch, id, GetTickCount()))
+        if (!MayTakeNow(*watch, id))
             return 0;
         NoteTake(*watch, id);
     }

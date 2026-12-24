@@ -10810,6 +10810,8 @@ namespace
         int arrives = 4;                         // game ticks from the event to the item in the bag
         int keyTicks = 0;                        // the key is held that long
         int stuck = -1;                          // this one never goes: its events are lost
+        int stuckFirst = 0;                      // so many more that never go, before all others
+        int lateAt = -1;                         // the last stack drops at this tick
         int ticks = 60;
         int pauseAt = -1;                        // here the game tick stands still for 3 s, but the magnet runs
         std::function<int(int)> step = [](int) { return 16; }; // ms to the next game tick
@@ -10819,7 +10821,7 @@ namespace
     {
         int inBag = 0, onGround = 0, lost = 0;
         int ticks = 0;                           // until the last one was in the bag
-        int stuckEvents = 0;
+        int stuckEvents = -1;                    // of the one that had the fewest
         std::vector<int> bags;
     };
 
@@ -10832,7 +10834,7 @@ namespace
     {
         using namespace LootRuntime;
         const std::vector<int> rooms = run.rooms.empty() ? std::vector<int>{ run.room } : run.rooms;
-        const int stacks = run.stacks + (run.stuck >= 0 ? 1 : 0);
+        const int stacks = run.stacks + run.stuckFirst + (run.stuck >= 0 ? 1 : 0);
         g_protectStacks.store(run.protect ? 1 : 0);
         static std::vector<GateItem> ground;
         ground.clear();
@@ -10841,6 +10843,8 @@ namespace
         g_gates.items.clear();
         for (GateItem& item : ground)
             g_gates.items.push_back(&item);
+        if (run.lateAt >= 0)
+            g_gates.items.pop_back();
         r.NewWorld();
         StackOutcome o;
         o.bags.assign(rooms.size(), 0);
@@ -10851,9 +10855,14 @@ namespace
             int left;
         };
         std::vector<Flying> flying;
-        const GateItem* const stuck = run.stuck >= 0 ? &ground[run.stuck] : nullptr;
+        std::vector<int> stuckEvents(ground.size(), -1); // -1 = this one goes
+        for (int i = 0; i < stacks; ++i)
+            if (i < run.stuckFirst || i == run.stuck)
+                stuckEvents[i] = 0;
         for (int t = 0; t < run.ticks; ++t)
         {
+            if (t == run.lateAt)
+                g_gates.items.push_back(&ground.back());
             const bool key = t < run.keyTicks;
             g_input.held = key;
             // The pickup handler gives what fits; the entity is gone, and so is the rest.
@@ -10888,8 +10897,9 @@ namespace
                         if (g_gates.steps[i].cause == kCauseTaken)
                         {
                             ++taken;
-                            if (before[i] == stuck)
-                                ++o.stuckEvents;
+                            int& events = stuckEvents[before[i] - ground.data()];
+                            if (events >= 0)
+                                ++events;
                             else if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i] && f.player == p; }))
                                 flying.push_back({ before[i], p, run.arrives });
                         }
@@ -10901,6 +10911,9 @@ namespace
         }
         for (const int bag : o.bags)
             o.inBag += bag;
+        for (const int events : stuckEvents)
+            if (events >= 0 && (o.stuckEvents < 0 || events < o.stuckEvents))
+                o.stuckEvents = events;
         o.onGround = static_cast<int>(g_gates.items.size()) * kStack;
         CHECK(o.inBag + o.onGround + o.lost == stacks * kStack, "every item is somewhere");
         g_input.held = false;
@@ -11471,6 +11484,33 @@ namespace
                     CHECK(o.lost == 0 && o.inBag == 5 * kStack && o.ticks <= 45 + wait + 8, "%g m, %d ms, item %d never goes: the others came in %d ticks", distance, ms,
                         stuck, o.ticks);
                     CHECK(o.stuckEvents >= 2, "and it is tried again later (%d)", o.stuckEvents);
+                }
+            // Several that never go, before all others: each one costs the others one wait, and a stack
+            // that drops later waits for one of them at most.
+            for (const int ms : { 16, 100, 300 })
+                for (const int count : { 2, 3, 4, 5, 6, 7, 20 })
+                {
+                    const int wait = static_cast<int>(kTakeWaitMs) / (std::min)(ms, static_cast<int>(kTakeTickMs)) + 1;
+                    StackRun run;
+                    run.distance = distance;
+                    run.stacks = 5;
+                    run.stuckFirst = count;
+                    run.room = 5 * kStack;
+                    run.step = [ms](int) { return ms; };
+                    run.ticks = count * (wait + 8) + 45;
+                    StackOutcome o = PlayStacks(r, run);
+                    CHECK(o.lost == 0 && o.inBag == 5 * kStack, "%g m, %d ms, %d items never go: the others came (%d of 5 in %d ticks)", distance, ms, count,
+                        o.inBag / kStack, run.ticks);
+                    run.room = 100 * kStack;
+                    run.ticks = 3 * count * (wait + 8) + 10 * wait;
+                    for (const int at : { 0, wait / 2, wait - 4 })
+                    {
+                        run.lateAt = 2 * count * (wait + 8) + 6 * wait + at;
+                        o = PlayStacks(r, run);
+                        CHECK(o.lost == 0 && o.inBag == 5 * kStack && o.ticks <= run.lateAt + wait + 16, "%g m, %d ms, %d items never go: a late stack came after %d ticks",
+                            distance, ms, count, o.ticks - run.lateAt);
+                    }
+                    CHECK(o.stuckEvents >= 2, "%g m, %d ms: each of the %d is tried again later (%d)", distance, ms, count, o.stuckEvents);
                 }
         }
         // Without the game tick, each call counts as one.

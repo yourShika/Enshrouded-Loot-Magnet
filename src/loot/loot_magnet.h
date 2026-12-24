@@ -405,13 +405,20 @@ namespace LootRuntime
     // item per player and call, and the next one when the last is gone. An item that never goes ends
     // the wait after kTakeWaitMs, in which each game tick of this player counts kTakeTickMs at most:
     // a hitch is one tick, however long, so at least 20 ticks have really run. Such an item is then
-    // left alone for kTakeRetryMs, so it can't hold up the others again and again.
+    // left: tried again only when no other item has asked for kTakeTurnMs, and not before
+    // kTakeRetryMs, twice as long after each further try, up to kTakeRetryMaxMs. All of these count
+    // like the wait. So each item that never goes costs the others one wait, however many there are
+    // (up to kTakeLeft; in the larger radius fewer than kCandidateCap), and an item that drops later
+    // waits for one of them at most.
     // What can still happen: a take that needs even longer arrives after the next one, and if the bag
     // is nearly full, the later one loses its rest. Items that the game itself throws to the player
     // or that were taken before the mod knew the player are not waited for.
     constexpr std::uint32_t kTakeWaitMs = 1000;
     constexpr std::uint32_t kTakeTickMs = 50;
     constexpr std::uint32_t kTakeRetryMs = 5000;
+    constexpr std::uint32_t kTakeRetryMaxMs = 80000; // more than kTakeLeft waits: each of them gets its turn
+    constexpr std::uint32_t kTakeTurnMs = 500;       // several extended calls, in which a waiting item asks again
+    constexpr std::uint32_t kTakeLeft = 64;
     constexpr std::uint32_t kHeldExtTicks = 3;  // game ticks to the next extended call while items wait
     constexpr float kNearTakeM = 0.5f;          // closer than this the magnet takes an item, else it pulls it
 
@@ -562,7 +569,7 @@ namespace LootRuntime
         // Once per call of the player, before its items. counted = the tick is known (FrameLayout::worldTracking).
         void Tick(std::uint32_t gameTick, bool counted, std::uint32_t now);
         // May this item be taken now? waits = no, because of another one that is on its way.
-        bool MayTake(std::uint32_t id, std::uint32_t now, ExistsFn exists, const void* world, bool& waits);
+        bool MayTake(std::uint32_t id, ExistsFn exists, const void* world, bool& waits);
         void Took(std::uint32_t id); // an event was sent: the wait starts
 
     private:
@@ -570,14 +577,19 @@ namespace LootRuntime
         std::uint32_t m_waitedMs = 0; // since its last event, counted as above
         std::uint32_t m_gameTick = 0; // the last one, and when it was
         std::uint32_t m_tickMs = 0;
+        std::uint32_t m_clockMs = 0;  // all ticks, counted as above
+        std::uint32_t m_askedMs = 0;  // m_clockMs when an item that is not in m_left asked
         bool m_wanted = false;        // another item waits for it: no further event for it, or the wait never ends
         bool m_tookNow = false;       // in this call
         struct Left
         {
-            std::uint32_t id, ms;
+            std::uint32_t id, ms, pauseMs; // ms = m_clockMs when its wait ended
         };
-        Left m_left[4] = {};          // never went: not tried again before kTakeRetryMs
+        Left m_left[kTakeLeft] = {};  // never went; when full, the oldest entry makes room
         std::uint32_t m_nextLeft = 0;
+
+        Left* FindLeft(std::uint32_t id);
+        void Leave();                 // m_id didn't go
     };
 
     // Forgets every player and world. Worker only, while not armed.
