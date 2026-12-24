@@ -142,6 +142,8 @@ diese Sitzung **F8**. Bei diesem ersten Druck können beide Menüs aufgehen.
 
 Im Log des Mods steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overlay`.
 
+- **Mod abgeschaltet:** Ist Loot Magnet im Launcher oder in `shroudtopia.json` aus, gibt es
+  auch kein Menü, und das Spiel bekommt F9 selbst.
 - **Fehler beim Zeichnen:** Das Menü schließt sich und gibt die Tasten zurück. Das Spiel
   läuft weiter, das Sammeln auch. Nach einem Wechsel der Auflösung, des Fenstermodus oder
   nach einem Neustart versucht der Mod es wieder.

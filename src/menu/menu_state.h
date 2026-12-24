@@ -79,6 +79,9 @@ namespace LootUi    // implemented in src/menu/loot_ui.cpp, called by src/loot/l
     bool Start(const StartParams& params);
     void Tick(std::uint32_t nowMs);                    // every 50 ms: reload of files, saves, labels, catalogue
     void Stop();                                       // the menu closes and gives the keys back
+    // Any thread, holds at once. A switched-off mod has no menu: an open one closes, no key is kept from
+    // the game, no frame is drawn. The worker calls Stop soon after, and Start when the mod is back.
+    void SetActive(bool active);
 
     // Any thread, no lock. Never nullptr after Start returned; before that nullptr (= kListPaused).
     const LootFilter::ItemFilter* CurrentFilter();

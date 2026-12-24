@@ -632,6 +632,7 @@ namespace LootMenu
         std::atomic<bool> g_isOpen{ false };             // mirrors g_core.IsOpen()
 
         std::mutex g_mutex;                              // everything down to g_noOpenLogged
+        bool g_active = true;                            // SetActive
         MenuCore g_core;
         LootConfig::MenuConfig g_config;                 // menuVk: the key in this session
         Environment g_environment;                       // as of the last Tick
@@ -660,7 +661,8 @@ namespace LootMenu
         // nullptr: the menu may open.
         const char* WhyNotOpen()
         {
-            return !g_environment.foreground ? "the game is not in front"
+            return !g_active ? "the mod is switched off"
+                : !g_environment.foreground ? "the game is not in front"
                 : g_environment.cursorVisible ? "a window of the game is open"
                 : State().playerKnown == 0 ? "the own player is not recognised yet"
                 : !g_environment.canDraw ? "the overlay cannot draw (Vulkan layer missing or output not supported)"
@@ -878,6 +880,17 @@ namespace LootMenu
             PublishOpenLocked();
         }
         GameInput::Uninstall();
+    }
+
+    void SetActive(bool active)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_active == active)
+            return;
+        g_active = active;
+        g_core.Close();
+        for (std::uint32_t vk = 0; GameInput::PopPress(vk);) {}
+        PublishOpenLocked();
     }
 
     bool IsOpen()

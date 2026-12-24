@@ -32,6 +32,7 @@ namespace LootUi
     }
 
     void Stop() {}
+    void SetActive(bool) {}
 
     const LootFilter::ItemFilter* CurrentFilter() { return g_current; }
 

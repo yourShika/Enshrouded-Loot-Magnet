@@ -5,7 +5,8 @@
 //
 // Threads: the worker (Initialize, SetOptions, Tick, Shutdown) opens the menu and watches the window;
 // the present thread (Pump, BuildMenuFrame, NoteDrawn, CloseAfterError) runs only while it is open,
-// so keys and animations follow every frame. Both take the menu's lock. IsOpen is one atomic load.
+// so keys and animations follow every frame. Both take the menu's lock, and so does SetActive, which the
+// loader's thread calls. IsOpen is one atomic load.
 // All time arguments are GetTickCount() values.
 // Origin: src/rework/loot_menu.* of Enshrouded Minimap Plus, commit 0c9796b (MIT).
 
@@ -178,6 +179,9 @@ namespace LootMenu
     std::vector<LootConfig::ListChange> TakeListChanges();
     void SetListResult(LootConfig::ChangeResult result, std::uint32_t nowMs);
     void Shutdown();                                      // closes the menu and restores the window procedure
+
+    // Any thread. false: the menu closes and cannot open, no key is swallowed. Presses that wait are dropped.
+    void SetActive(bool active);
 
     bool IsOpen();                                        // any thread, one atomic load
     // Present thread, once per frame while open: keys, animation, closing. Returns IsOpen().

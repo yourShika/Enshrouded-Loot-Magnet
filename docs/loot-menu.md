@@ -146,7 +146,9 @@ good values (at the start: the defaults), logs once, and is not overwritten unti
 
 **Writing.** The file is written only on a change. Writes are debounced by 500 ms and
 done on the worker thread, atomically: `loot_settings.json.tmp` followed by
-`MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`.
+`MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`. The launcher writes the same file, so
+both hold `loot_settings.json.lock` (opened without sharing, deleted on close) from the
+reading to the writing. While the launcher has it, the switches wait; they already count.
 
 **Hot reload.** The worker checks the file's mtime at 1 Hz and ignores the mtime of
 its own last write. So radii, delay, `hide_hold_e_prompt` and `debug_logging` can be
@@ -393,7 +395,9 @@ the read. The position is the same raw int64 fixed-point value that
    restored). Row 1 then keeps only its plant part and row 2 is locked. The exclusion
    list and the whole-stack rule go on (9.19).
 9. **Unload / Deactivate.** Sets every effective flag to 0, which makes the stubs
-   pass-through, and restores the prompt byte. It never removes jumps while game
+   pass-through, and restores the prompt byte. The menu closes at once, and the worker
+   gives the window its own procedure back: a switched-off mod has no menu, keeps no key
+   and draws nothing. It is set up by the first Activate. It never removes jumps while game
    threads may be inside a stub. Unload waits up to 5 s for the worker; if it has not
    stopped, nothing it uses is freed (9.7).
 
@@ -1699,8 +1703,7 @@ then the reason in brackets.
   build 26430625).
   `unknown` there means that no sample is ever verified and nobody is identified.
 - **Deactivated** (`"active": false` for `loot_mod`): the status line says
-  `mode=<mode> (deactivated)`, every row is unavailable, and the heartbeat stops, so the
-  menu shows "Beute-Mod nicht geladen" on every row.
+  `mode=<mode> (deactivated)`, every row is unavailable, and there is no menu.
 - **Settings:** `[Loot] settings: corpse_radius_m 40 clamped to 12`, and
   `[Loot] settings: loot_settings.json malformed - keeping last values`
   (at the start: `- defaults in use until it is repaired`).
@@ -3932,7 +3935,7 @@ page and are the game's own values outside of a call of a player with rules, als
 they do. So the plan also compares their code with `kHelperCode`: whole functions, or the first 0x3C to
 0x4D bytes of the box query (behind its jump: 0x31), `knowledge`, the list release and `canTake`, with
 wildcards for addresses. The bytes are the same in the clients 27054636, 27063612 and 27410447 and in the
-server 27410447. Other code, also another program's jump at the start, turns off only what needs the
+server 27410843. Other code, also another program's jump at the start, turns off only what needs the
 function, and the log names it, for example `lookup at 0x9B93F0 is not the known function`:
 
 | Function | Off with other code |

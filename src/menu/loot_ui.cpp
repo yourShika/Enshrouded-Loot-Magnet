@@ -188,6 +188,11 @@ namespace LootUi
         LootOverlay::FlushLog(g_log);
     }
 
+    void SetActive(bool active)
+    {
+        LootMenu::SetActive(active);
+    }
+
     const LootFilter::ItemFilter* CurrentFilter()
     {
         return g_published.load(std::memory_order_acquire);

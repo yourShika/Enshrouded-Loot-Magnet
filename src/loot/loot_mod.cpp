@@ -193,6 +193,7 @@ namespace
         LONG acks[kRows] = {};           // acked request counters to publish after the masks
         bool acksPending = false;
         bool playerKnown = false;
+        bool uiRunning = false;          // LootUi::Start was called, Stop not yet
 
         // mode
         ModeMachine machine;
@@ -546,7 +547,6 @@ namespace
     {
         if (w.dirtyRows == 0 || (!force && now - w.dirtyTick < kSaveDelayMs))
             return;
-        // Somebody else may have changed the file since: keep that, only our rows are ours.
         // The launcher writes this file, too: it reads, changes and writes under this lock, and so do we.
         const LootConfig::FileLock lock(w.file.Path(), force ? kLockPatienceMs : 5);
         if (!lock.Held())
@@ -559,6 +559,7 @@ namespace
             return; // again in the next round
         }
         w.lockBusyLogged = false;
+        // Somebody else may have changed the file since: keep that, only our rows are ours.
         w.lastMtimeCheck = now - 1000;
         HotReload(w, now);
         // A malformed file is replaced only after a menu change; Save keeps a copy.
@@ -595,8 +596,9 @@ namespace
             // Acks of an earlier tick that are not published yet are the base (never twice).
             acked[r] = w.acksPending ? w.acks[r] : LoadShared(&s.ackedRequests[r]);
         }
-        const LootSettings::ToggleOutcome outcome =
-            LootSettings::ApplyToggleRequests(w.values.EnabledMask(), LootSettings::EditableMask(w.reasons), requests, acked);
+        // A request that reaches a switched-off mod is acked without effect.
+        const std::uint32_t editable = LootIdentity::g_active.load(std::memory_order_relaxed) ? LootSettings::EditableMask(w.reasons) : 0;
+        const LootSettings::ToggleOutcome outcome = LootSettings::ApplyToggleRequests(w.values.EnabledMask(), editable, requests, acked);
         if (!outcome.anyAck)
             return;
         if (outcome.garbage != 0 && !w.garbageLogged)
@@ -912,6 +914,14 @@ namespace
 
     void NoteSeen(std::uint32_t, const LootEngine::SeenItem& item) { LootUi::NoteSeen(item); }
 
+    void StopUi(Worker& w)
+    {
+        if (w.uiRunning)
+            LootUi::Stop();
+        w.uiRunning = false;
+    }
+
+    // The first Activate, and every one after a Deactivate.
     void StartUi(Worker& w)
     {
         wchar_t own[MAX_PATH] = {}, game[MAX_PATH] = {}, legacy[MAX_PATH] = {};
@@ -934,10 +944,10 @@ namespace
         else if (g_context != nullptr && !g_context->shroudtopia.config_file.empty() &&
             MultiByteToWideChar(CP_ACP, 0, g_context->shroudtopia.config_file.c_str(), -1, legacy, MAX_PATH) != 0)
             params.legacyConfigFile = legacy;
-        LoadSettingsInitial(w, params.configDir);
         if (!LootUi::Start(params))
             Log("[Loot] the menu is off");
         LootIdentity::g_filter.store(&LootUi::CurrentFilter);
+        w.uiRunning = true;
     }
 
     DWORD WINAPI WorkerMain(LPVOID parameter)
@@ -945,7 +955,9 @@ namespace
         Worker& w = *g_state;
         w.stopEvent = static_cast<HANDLE>(parameter);
         ReadBuildInfo(w);
-        StartUi(w);
+        wchar_t folder[MAX_PATH] = {};
+        ModuleDirectory(folder, MAX_PATH);
+        LoadSettingsInitial(w, EslShim::Host() != nullptr ? EslShim::Host()->config_dir : folder);
         ApplySettings(w);
         LootIdentity::g_localIdentity.store(0);
         w.machine.Restart();
@@ -966,7 +978,12 @@ namespace
             }
             const OwnPlayer own = ReadOwnPlayer(w, now);
             w.playerKnown = own.known && own.ageMs < kPlayerKnownMs;
-            LootUi::Tick(now);
+            // Switched off, the mod has no menu and leaves the window alone.
+            const bool active = LootIdentity::g_active.load(std::memory_order_relaxed);
+            if (active && !w.uiRunning)
+                StartUi(w);
+            if (active)
+                LootUi::Tick(now);
             LootIdentity::g_uiOpen.store(LoadShared(&EmbervaleLoot::State().gameUiOpen) != 0 ? 1u : 0u, std::memory_order_relaxed);
             HotReload(w, now);
             LootEngine::SetPassThrough(!LootIdentity::g_active.load(std::memory_order_relaxed) || w.conflict);
@@ -984,6 +1001,8 @@ namespace
             if (w.engine.armed || w.armFailed || w.conflict || g_isServer)
                 StatusLine(w, now);
             DebugLines(w, now, own);
+            if (!active)
+                StopUi(w);                       // last: it may wait for a file or the names thread
         }
         // Stop: the hooks do only the game's own work, and the prompt byte goes back to vanilla.
         LootEngine::SetPassThrough(true);
@@ -993,7 +1012,7 @@ namespace
         FlushModeLog(w, now, true);
         LootEngine::Pump(now);
         SaveIfDue(w, now, true);
-        LootUi::Stop();
+        StopUi(w);
         w.effective = 0;
         PublishMenu(w);
         return 0;
@@ -1101,6 +1120,7 @@ namespace
         void Unload(ModContext*) override
         {
             LootIdentity::g_active.store(false);
+            LootUi::SetActive(false);
             StopWorker();
             loaded = false;
             Log("[Loot] unloaded (patches stay installed as pass-through)");
@@ -1111,6 +1131,7 @@ namespace
             active = true;
             if (g_passive)
                 return;
+            LootUi::SetActive(true);
             LootIdentity::g_active.store(true);
             // Flags only: arming happened once (or waits for the main menu); nothing is re-written.
             if (loaded)
@@ -1122,7 +1143,8 @@ namespace
         {
             active = false;
             LootIdentity::g_active.store(false);
-            LootEngine::SetPassThrough(true); // the worker also restores the prompt byte within 50 ms
+            LootUi::SetActive(false);         // the worker also gives the window back,
+            LootEngine::SetPassThrough(true); // and the prompt byte, within 50 ms
             Log("[Loot] deactivated");
         }
 

@@ -79,6 +79,7 @@ namespace Test
     }
 }
 
+#ifndef TEST_STATE_OF_THE_MOD   // mod_test.cpp has the one of the mod itself
 namespace EmbervaleLoot
 {
     // In the DLL this one lives in src\loot\loot_mod.cpp.
@@ -88,3 +89,4 @@ namespace EmbervaleLoot
         return state;
     }
 }
+#endif

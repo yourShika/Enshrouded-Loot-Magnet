@@ -6,7 +6,7 @@ namespace GameInput
 {
     namespace
     {
-        KeyFilter g_filter;                              // touched by the window thread only (plus SetOpenKey)
+        KeyFilter g_filter;                              // touched by the window thread only (plus SetOpenKey, and TryInstall before the swap)
         std::atomic<WNDPROC> g_original{ nullptr };
         std::atomic<HWND> g_window{ nullptr };
         std::atomic<bool> g_installed{ false };
@@ -266,6 +266,7 @@ namespace GameInput
                 reinterpret_cast<LPCWSTR>(&SubclassProc), &self))
             return InstallResult::Failed;
 
+        g_filter.Clear();                                // a key-up that came while we were not installed was missed
         // Publish the current procedure before swapping, so the window thread never sees ours
         // without an original to forward to.
         const LONG_PTR current = GetWindowLongPtrW(context.found, GWLP_WNDPROC);

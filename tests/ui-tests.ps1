@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds and runs the offline tests of the menu side: src\config, src\catalog, src\menu, src\overlay,
-  src\layer.
+  src\layer, and of the mod as a whole with src\loot\loot_mod.cpp.
 
 .DESCRIPTION
   Needs Visual Studio 2022 (v143). No game, no GPU, no Vulkan driver: a fake vulkan-1.dll with a
@@ -10,7 +10,7 @@
   The catalog step needs node 22.15 or later, which makes the zstd samples and the reference.
 
 .PARAMETER Only         Names of the steps to run: config, exclusions, catalog, menu, overlay,
-                         chain, layer, gpu, scan.
+                         mod, chain, layer, gpu, scan.
 .PARAMETER BuildOnly    Compile without running.
 .PARAMETER LowPriority  Idle priority (for example while the game runs).
 .PARAMETER GameDir      Folder of enshrouded.exe: the catalog step also reads the real files (never writes there).
@@ -102,12 +102,18 @@ if (Test-Wanted "menu") {
     Invoke-Compile "menu_test.exe" (@("tests\ui\menu_test.cpp") + $all)
     if (-not $BuildOnly) { Invoke-Checked "menu_test" "$out\menu_test.exe" @("$out\menu") }
 }
-if ((Test-Wanted "overlay") -or (Test-Wanted "chain")) {
+if ((Test-Wanted "overlay") -or (Test-Wanted "mod") -or (Test-Wanted "chain")) {
     Invoke-Compile "vulkan-1.dll" @("tests\ui\fake_loader.cpp") @("/LD")
 }
 if (Test-Wanted "overlay") {
     Invoke-Compile "overlay_test.exe" (@("tests\ui\overlay_test.cpp") + $all)
     if (-not $BuildOnly) { Invoke-Checked "overlay_test" "$out\overlay_test.exe" @() }
+}
+if (Test-Wanted "mod") {
+    # mod_test.cpp includes loot_mod.cpp and loot_ui.cpp.
+    $loot = Get-ChildItem src\loot -Filter *.cpp | Where-Object { $_.Name -ne "loot_mod.cpp" } | ForEach-Object { "src\loot\$($_.Name)" }
+    Invoke-Compile "mod_test.exe" (@("tests\ui\mod_test.cpp") + $loot + ($all | Where-Object { $_ -ne "src\menu\loot_ui.cpp" })) @("/utf-8")
+    if (-not $BuildOnly) { Invoke-Checked "mod_test" "$out\mod_test.exe" @("$out\mod") }
 }
 if (Test-Wanted "chain") {
     # Every source of the menu side in one DLL, as loot_mod.vcxproj builds it, plus a stub for src\loot.
