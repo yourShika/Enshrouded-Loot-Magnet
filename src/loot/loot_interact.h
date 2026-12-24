@@ -489,7 +489,7 @@ namespace LootInteract
         std::uint32_t lastUseMs = 0;
         std::uint32_t lastExtTick = 0;     // the last extended call: real time and game tick
         std::uint32_t lastExtGameTick = 0;
-        bool itemsWait = false;            // it held items back (LootRuntime::kTakeWaitMs)
+        bool itemsWait = false;            // it held items back (LootRuntime::TakeWait)
         std::uint32_t lastPassTick = 0; // of the last pass with area queries
         std::uint32_t passSeq = 0;      // passes in this world, 0 = none yet
         std::uint64_t passClockUs = 0;

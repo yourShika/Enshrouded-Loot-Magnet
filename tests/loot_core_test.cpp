@@ -54,6 +54,9 @@
 #include <thread>
 #include <vector>
 
+// The import of this program for the clock that the hooks read (FakeTicks).
+extern "C" DWORD(WINAPI* __imp_GetTickCount)();
+
 namespace
 {
     int g_checks = 0;
@@ -184,6 +187,30 @@ namespace
 
     LootInteract::PlayerState& Me() { return LootInteract::g_players[0]; } // the only one on a client
     void ResetPassState() { LootInteract::ResetPlayers(); }
+
+    // GetTickCount of the hooks and of this program, while it lives: a busy PC changes nothing then.
+    struct FakeTicks
+    {
+        static DWORD now;
+        FakeTicks()
+        {
+            now = GetTickCount() - 86400000u; // behind the real clock, so that time never goes back afterwards
+            real = __imp_GetTickCount;
+            Set(&Now);
+        }
+        ~FakeTicks() { Set(real); }
+
+    private:
+        static DWORD WINAPI Now() { return now; }
+        static void Set(DWORD(WINAPI* function)())
+        {
+            DWORD old = 0;
+            CHECK(VirtualProtect(&__imp_GetTickCount, sizeof(void*), PAGE_READWRITE, &old), "import table");
+            __imp_GetTickCount = function;
+        }
+        DWORD(WINAPI* real)();
+    };
+    DWORD FakeTicks::now = 0;
 
     // The interact key and the option "auto-collect", as the magnet finds them (CONTRACTS.md 8.4).
     struct FakeInput
@@ -4607,6 +4634,7 @@ namespace
     void TestCollectGate()
     {
         using namespace LootRuntime;
+        const FakeTicks clock;
         static LootPatch::StubData data;
         std::memset(&data, 0, sizeof(data));
         data.boxSize = 7.0f;
@@ -4644,7 +4672,7 @@ namespace
             {
                 SetFrame(server, kRoleServer, ++tick, 0x1000);
                 LootMagnetWrapper(record, 0);
-                Sleep(1); // at least 60 calls per second
+                FakeTicks::now += 10; // at least 60 calls per second
             }
         };
         auto play = [&](float distance, bool option, bool asBuilt) {
@@ -10577,10 +10605,10 @@ namespace
             return Tick(gate);
         }
         // The same without touching the 10 Hz of the extension.
-        bool Tick(bool gate)
+        bool Tick(bool gate, bool newGameTick = true)
         {
             using namespace LootRuntime;
-            SetFrame(g_gateFrame, kRoleServer, ++tick, 0x1000);
+            SetFrame(g_gateFrame, kRoleServer, newGameTick ? ++tick : tick, 0x1000);
             const int before = g_gates.extendedCalls;
             LootMagnetWrapper(g_gateRecord, gate ? 1 : 0);
             CHECK(Idle(), "nothing of the call is left");
@@ -10773,77 +10801,131 @@ namespace
             "taken off the list: collected, one more line");
     }
 
+    struct StackRun
+    {
+        bool protect = true;
+        float distance = 0.3f;
+        float restDistance = 0.0f;               // of all but the first stack, 0 = the same
+        int room = 56, stacks = 3;
+        int arrives = 4;                         // game ticks from the event to the item in the bag
+        int keyTicks = 0;                        // the key is held that long
+        int stuck = -1;                          // this one never goes: its events are lost
+        int ticks = 60;
+        int pauseAt = -1;                        // here the game tick stands still for 3 s, but the magnet runs
+        std::function<int(int)> step = [](int) { return 16; }; // ms to the next game tick
+        std::vector<int> rooms;                  // two players: one bag each, instead of `room`
+    };
+    struct StackOutcome
+    {
+        int inBag = 0, onGround = 0, lost = 0;
+        int ticks = 0;                           // until the last one was in the bag
+        int stuckEvents = 0;
+        std::vector<int> bags;
+    };
+
+    constexpr int kStack = 40;
+    constexpr std::uint32_t kStackPlayers[] = { 5, 6 };
+
+    // Stacks on the ground and bags with little room. An item is gone when it reaches the bag, and what
+    // does not fit then is lost, as in the game.
+    StackOutcome PlayStacks(LooseRig& r, const StackRun& run)
+    {
+        using namespace LootRuntime;
+        const std::vector<int> rooms = run.rooms.empty() ? std::vector<int>{ run.room } : run.rooms;
+        const int stacks = run.stacks + (run.stuck >= 0 ? 1 : 0);
+        g_protectStacks.store(run.protect ? 1 : 0);
+        static std::vector<GateItem> ground;
+        ground.clear();
+        for (int i = 0; i < stacks; ++i)
+            ground.push_back(r.Make(i > 0 && run.restDistance > 0.0f ? run.restDistance : run.distance, 1234, kStack));
+        g_gates.items.clear();
+        for (GateItem& item : ground)
+            g_gates.items.push_back(&item);
+        r.NewWorld();
+        StackOutcome o;
+        o.bags.assign(rooms.size(), 0);
+        struct Flying
+        {
+            GateItem* item;
+            std::size_t player;
+            int left;
+        };
+        std::vector<Flying> flying;
+        const GateItem* const stuck = run.stuck >= 0 ? &ground[run.stuck] : nullptr;
+        for (int t = 0; t < run.ticks; ++t)
+        {
+            const bool key = t < run.keyTicks;
+            g_input.held = key;
+            // The pickup handler gives what fits; the entity is gone, and so is the rest.
+            for (std::size_t i = 0; i < flying.size();)
+            {
+                if (--flying[i].left > 0)
+                {
+                    ++i;
+                    continue;
+                }
+                const Flying f = flying[i];
+                flying.erase(flying.begin() + static_cast<std::ptrdiff_t>(i));
+                const auto entity = std::find(g_gates.items.begin(), g_gates.items.end(), f.item);
+                const int fits = (std::min)(kStack, rooms[f.player] - o.bags[f.player]);
+                if (fits <= 0 || entity == g_gates.items.end()) // the other player was faster
+                    continue;
+                o.bags[f.player] += fits;
+                o.lost += kStack - fits;
+                g_gates.items.erase(entity);
+                o.ticks = t;
+            }
+            for (int call = 0; call < (t == run.pauseAt ? 101 : 1); ++call)
+                for (std::size_t p = 0; p < rooms.size(); ++p)
+                {
+                    if (!run.rooms.empty())
+                        g_fakePlayer = g_rights.player = kStackPlayers[p];
+                    g_gates.room = rooms[p] - o.bags[p];
+                    const std::vector<GateItem*> before = g_gates.items;
+                    r.Tick(true, call == 0 && p == 0);
+                    int taken = 0;
+                    for (std::size_t i = 0; i < before.size(); ++i)
+                        if (g_gates.steps[i].cause == kCauseTaken)
+                        {
+                            ++taken;
+                            if (before[i] == stuck)
+                                ++o.stuckEvents;
+                            else if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i] && f.player == p; }))
+                                flying.push_back({ before[i], p, run.arrives });
+                        }
+                    CHECK(!run.protect || key || taken <= 1, "one take per call (%d)", taken);
+                    if (call > 0)
+                        FakeTicks::now += 30;
+                }
+            FakeTicks::now += static_cast<DWORD>(run.step(t));
+        }
+        for (const int bag : o.bags)
+            o.inBag += bag;
+        o.onGround = static_cast<int>(g_gates.items.size()) * kStack;
+        CHECK(o.inBag + o.onGround + o.lost == stacks * kStack, "every item is somewhere");
+        g_input.held = false;
+        return o;
+    }
+
     // A bag with room for 1.4 stacks and three stacks on the ground.
     void TestStacks(const LootPlan::Plan& plan)
     {
         using namespace LootRuntime;
         constexpr std::uint32_t kStone = 1234;
-        constexpr int kStack = 40, kRoom = 56, kArrives = 4; // ticks from the event to the item in the bag
-        struct Outcome
-        {
-            int inBag, onGround, lost, ticks;
-        };
+        constexpr int kRoom = 56;
+        using Outcome = StackOutcome;
+        const FakeTicks clock;
         LooseRig r(plan);
         if (!r.rig.ok)
             return;
         const auto play = [&](bool protect, bool key, float distance, int room, int stacks) {
-            g_protectStacks.store(protect ? 1 : 0);
-            g_input.held = key;
-            static std::vector<GateItem> ground;
-            ground.clear();
-            for (int i = 0; i < stacks; ++i)
-                ground.push_back(r.Make(distance, kStone, kStack));
-            g_gates.items.clear();
-            for (GateItem& item : ground)
-                g_gates.items.push_back(&item);
-            r.NewWorld();
-            Outcome o{ 0, 0, 0, 0 };
-            struct Flying
-            {
-                GateItem* item;
-                int left;
-            };
-            std::vector<Flying> flying;
-            int last = 0;
-            for (int t = 0; t < 60; ++t)
-            {
-                // The pickup handler gives what fits; the entity is gone, and so is the rest.
-                for (std::size_t i = 0; i < flying.size();)
-                {
-                    if (--flying[i].left > 0)
-                    {
-                        ++i;
-                        continue;
-                    }
-                    const int fits = (std::min)(kStack, room - o.inBag);
-                    if (fits > 0)
-                    {
-                        o.inBag += fits;
-                        o.lost += kStack - fits;
-                        g_gates.items.erase(std::find(g_gates.items.begin(), g_gates.items.end(), flying[i].item));
-                        last = t;
-                    }
-                    flying.erase(flying.begin() + static_cast<std::ptrdiff_t>(i));
-                }
-                g_gates.room = room - o.inBag;
-                const std::vector<GateItem*> before = g_gates.items;
-                r.Tick(true);
-                int taken = 0;
-                for (std::size_t i = 0; i < before.size(); ++i)
-                    if (g_gates.steps[i].cause == kCauseTaken)
-                    {
-                        ++taken;
-                        if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i]; }))
-                            flying.push_back({ before[i], kArrives });
-                    }
-                CHECK(!protect || key || taken <= 1, "one take per call (%d)", taken);
-                Sleep(16);
-            }
-            o.onGround = static_cast<int>(g_gates.items.size()) * kStack;
-            o.ticks = last;
-            CHECK(o.inBag + o.onGround + o.lost == stacks * kStack, "every item is somewhere");
-            g_input.held = false;
-            return o;
+            StackRun run;
+            run.protect = protect;
+            run.keyTicks = key ? run.ticks : 0;
+            run.distance = distance;
+            run.room = room;
+            run.stacks = stacks;
+            return PlayStacks(r, run);
         };
         for (float distance : { 0.3f, 3.0f })
         {
@@ -11306,6 +11388,166 @@ namespace
         VirtualFree(rig.block, 0, MEM_RELEASE);
         g_protectStacks.store(1);
         g_gates = GateGame{};
+        g_rights = RightsModel{};
+    }
+
+    // The next take waits until the last one is in the bag, however long a game tick takes, and one that
+    // never comes holds up the others only for a moment.
+    void TestTakeWait(const LootPlan::Plan& plan)
+    {
+        using namespace LootRuntime;
+        const FakeTicks clock;
+        LooseRig r(plan);
+        if (!r.rig.ok)
+            return;
+        const auto whole = [&](const StackRun& run, const char* what, int number) {
+            const StackOutcome o = PlayStacks(r, run);
+            CHECK(o.lost == 0 && o.inBag == kStack && o.onGround == 2 * kStack, "%s %d, %g m: one stack in the bag, nothing lost (%d, %d, %d)", what, number,
+                run.distance, o.inBag, o.onGround, o.lost);
+        };
+        for (const float distance : { 0.3f, 3.0f })
+        {
+            for (const int ms : { 16, 95, 300, 2000 })
+            {
+                StackRun run;
+                run.distance = distance;
+                run.step = [ms](int) { return ms; };
+                whole(run, "every tick takes ms:", ms);
+                run.stacks = 5;
+                run.room = 5 * kStack;
+                const StackOutcome all = PlayStacks(r, run);
+                CHECK(all.lost == 0 && all.inBag == 5 * kStack && all.ticks <= (distance < 0.5f ? 20 : 28), "%g m, %d ms: five stacks in %d ticks", distance, ms, all.ticks);
+                std::printf("  loose stacks, %g m, %d ms per tick: five in %d ticks\n", distance, ms, all.ticks);
+            }
+            for (int at = 0; at < 8; ++at)
+                for (const int ms : { 95, 300, 2000 })
+                {
+                    StackRun run;
+                    run.distance = distance;
+                    run.step = [=](int t) { return t == at ? ms : 16; };
+                    whole(run, "one hitch at tick", at);
+                    run.step = [=](int t) { return t == at ? ms : 1; };
+                    run.arrives = 25;
+                    whole(run, "a hitch and then quick ticks, at tick", at);
+                    run.step = [](int) { return 16; };
+                    run.arrives = 4;
+                    run.pauseAt = at;
+                    whole(run, "the game tick stands still at", at);
+                }
+            {
+                StackRun run;
+                run.distance = distance;
+                run.arrives = 40;
+                run.ticks = 200;
+                whole(run, "game ticks until an item is there:", run.arrives);
+            }
+            // The game takes the first one while the key is held; the next one comes after the key is up.
+            {
+                StackRun run;
+                run.keyTicks = 1;
+                run.restDistance = distance;
+                run.step = [](int) { return 300; };
+                run.stacks = 1;
+                CHECK(PlayStacks(r, run).inBag == kStack, "the game takes it with the key held");
+                if (distance > 0.5f) // else the game takes all three at once
+                {
+                    run.stacks = 3;
+                    whole(run, "after the key, ms per tick:", 300);
+                }
+            }
+            // One that never goes, first or last in the magnet's order: a second of waiting, not more.
+            for (const int stuck : { 0, 5 })
+                for (const int ms : { 16, 300 })
+                {
+                    StackRun run;
+                    run.distance = distance;
+                    run.stacks = 5;
+                    run.stuck = stuck;
+                    run.room = 6 * kStack;
+                    run.ticks = 400;
+                    run.step = [ms](int) { return ms; };
+                    const StackOutcome o = PlayStacks(r, run);
+                    const int wait = static_cast<int>(kTakeWaitMs) / (std::min)(ms, static_cast<int>(kTakeTickMs)) + 1;
+                    CHECK(o.lost == 0 && o.inBag == 5 * kStack && o.ticks <= 45 + wait + 8, "%g m, %d ms, item %d never goes: the others came in %d ticks", distance, ms,
+                        stuck, o.ticks);
+                    CHECK(o.stuckEvents >= 2, "and it is tried again later (%d)", o.stuckEvents);
+                }
+        }
+        // Without the game tick, each call counts as one.
+        g_frame.worldTracking = false;
+        for (const int ms : { 95, 300, 2000 })
+        {
+            StackRun run;
+            run.step = [ms](int) { return ms; };
+            whole(run, "game tick unknown, ms per call:", ms);
+        }
+        g_frame.worldTracking = true;
+
+        // Two players on a server. Each one waits only for his own items.
+        const ManyPlayers many;
+        const auto wishes = [&](std::uint32_t count) {
+            g_wishes.assign(count, Wish{});
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                g_wishes[i].player = count == 2 ? kStackPlayers[i] : i + 1;
+                g_wishes[i].policy.sessionKey = 0xA0 + i;
+                g_wishes[i].policy.rows = LootCore::kGround;
+                g_wishes[i].policy.radius[0] = 8.0f;
+                g_wishes[i].policy.filter = &g_emptyList;
+            }
+        };
+        wishes(2);
+        for (const float distance : { 0.3f, 3.0f })
+            for (const int ms : { 16, 95, 300, 2000 })
+            {
+                StackRun run;
+                run.distance = distance;
+                run.stacks = 6;
+                run.ticks = 150;
+                run.step = [ms](int) { return ms; };
+                run.rooms = { 56, 56 };
+                StackOutcome o = PlayStacks(r, run);
+                CHECK(o.lost == 0 && o.bags[0] == kStack && o.bags[1] == kStack && o.onGround == 4 * kStack, "two nearly full bags, %g m, %d ms: one stack each (%d, %d, lost %d)",
+                    distance, ms, o.bags[0], o.bags[1], o.lost);
+                run.rooms = { 56, 6 * kStack };
+                o = PlayStacks(r, run);
+                CHECK(o.lost == 0 && o.bags[0] <= kStack && o.onGround == 0, "one nearly full bag, %g m, %d ms (%d, %d, lost %d)", distance, ms, o.bags[0], o.bags[1], o.lost);
+            }
+        // Sixteen players, each with an item on its way: a hitch frees nobody's entry for somebody else.
+        {
+            wishes(17);
+            r.NewWorld();
+            static GateItem items[18][2];
+            const auto call = [&](std::uint32_t player, bool newTick) {
+                g_fakePlayer = g_rights.player = player;
+                g_gates.items.clear();
+                for (GateItem& item : items[player])
+                    if (item.id != 0)
+                        g_gates.items.push_back(&item);
+                g_gates.room = -1;
+                r.Tick(true, newTick);
+                return r.Taken();
+            };
+            for (auto& pair : items)
+                for (GateItem& item : pair)
+                    item = r.Make(0.3f, 1234, kStack);
+            for (std::uint32_t player = 1; player <= 16; ++player)
+                CHECK(call(player, player == 1) == 1, "player %u: one item", player);
+            CHECK(call(17, false) == 0, "no entry free: nothing is taken, so nothing can be lost");
+            FakeTicks::now += 2000;
+            for (std::uint32_t player = 1; player <= 16; ++player)
+                CHECK(call(player, player == 1) == 0, "player %u after a hitch: still waiting", player);
+            for (std::uint32_t player = 1; player <= 16; ++player)
+                items[player][0].id = 0; // in the bag
+            FakeTicks::now += 500;
+            for (std::uint32_t player = 2; player <= 16; ++player)
+                CHECK(call(player, player == 2) == 1, "player %u: the next one", player);
+            FakeTicks::now += 499;
+            CHECK(call(17, true) == 0, "player 1 may still be there");
+            FakeTicks::now += 1;
+            CHECK(call(17, true) == 1, "player 1 left: his entry is free");
+        }
+        g_fakePlayer = 5;
         g_rights = RightsModel{};
     }
 
@@ -11871,6 +12113,7 @@ int main(int argc, char** argv)
     TestShelfRays(plan);
     TestInput(plan);
     TestTwoPlayersLoose(plan);
+    TestTakeWait(plan);
     TestTwoPlayersPass();
     TestClientPolicy();
     TestIdentityStub();

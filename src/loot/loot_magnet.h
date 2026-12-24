@@ -197,7 +197,7 @@ namespace LootRuntime
         std::atomic<std::uint32_t> foreignOwned{ 0 };  // pass: offers owned by another player, left alone
         std::atomic<std::uint32_t> filtered{ 0 };      // loose items not extended because of a list
         std::atomic<std::uint32_t> filteredGame{ 0 };  // the game's own pickup, stopped by a list
-        std::atomic<std::uint32_t> heldBack{ 0 };      // takes that wait for an earlier one (kTakeWaitMs)
+        std::atomic<std::uint32_t> heldBack{ 0 };      // takes that wait for an earlier one (TakeWait)
         std::atomic<std::uint32_t> callsUnidentified{ 0 }, callsMenuOpen{ 0 }, callsKeyHeld{ 0 }, callsWithRules{ 0 };
         std::atomic<std::uint32_t> rightsBlocked{ 0 }; // passes in which an entity got no event for lack of rights
         std::atomic<std::int64_t> lastPos[3]{};     // [record+0x28] of the last call with a policy
@@ -402,8 +402,16 @@ namespace LootRuntime
     constexpr float kRayMaxM = 3.0f;
     // Options::protectPartialStacks. canTake sees the inventory as it is before the call, so two
     // stacks that fit one by one could pass together, and the second would lose its rest. So one
-    // item per player and call, and the next one when the last is gone, at the latest after this time.
-    constexpr std::uint32_t kTakeWaitMs = 250;
+    // item per player and call, and the next one when the last is gone. An item that never goes ends
+    // the wait after kTakeWaitMs, in which each game tick of this player counts kTakeTickMs at most:
+    // a hitch is one tick, however long, so at least 20 ticks have really run. Such an item is then
+    // left alone for kTakeRetryMs, so it can't hold up the others again and again.
+    // What can still happen: a take that needs even longer arrives after the next one, and if the bag
+    // is nearly full, the later one loses its rest. Items that the game itself throws to the player
+    // or that were taken before the mod knew the player are not waited for.
+    constexpr std::uint32_t kTakeWaitMs = 1000;
+    constexpr std::uint32_t kTakeTickMs = 50;
+    constexpr std::uint32_t kTakeRetryMs = 5000;
     constexpr std::uint32_t kHeldExtTicks = 3;  // game ticks to the next extended call while items wait
     constexpr float kNearTakeM = 0.5f;          // closer than this the magnet takes an item, else it pulls it
 
@@ -545,6 +553,33 @@ namespace LootRuntime
     // else 0 (row 1 covers drops too).
     int LooseRow(LooseClass cls, std::uint32_t effective);
 
+    // The last item one player took, until it is in his bag (kTakeWaitMs). Pure; the hooks give the
+    // game tick, the clock and whether an entity still exists.
+    class TakeWait
+    {
+    public:
+        using ExistsFn = bool (*)(const void* world, std::uint32_t id);
+        // Once per call of the player, before its items. counted = the tick is known (FrameLayout::worldTracking).
+        void Tick(std::uint32_t gameTick, bool counted, std::uint32_t now);
+        // May this item be taken now? waits = no, because of another one that is on its way.
+        bool MayTake(std::uint32_t id, std::uint32_t now, ExistsFn exists, const void* world, bool& waits);
+        void Took(std::uint32_t id); // an event was sent: the wait starts
+
+    private:
+        std::uint32_t m_id = 0;       // 0 = nothing on its way
+        std::uint32_t m_waitedMs = 0; // since its last event, counted as above
+        std::uint32_t m_gameTick = 0; // the last one, and when it was
+        std::uint32_t m_tickMs = 0;
+        bool m_wanted = false;        // another item waits for it: no further event for it, or the wait never ends
+        bool m_tookNow = false;       // in this call
+        struct Left
+        {
+            std::uint32_t id, ms;
+        };
+        Left m_left[4] = {};          // never went: not tried again before kTakeRetryMs
+        std::uint32_t m_nextLeft = 0;
+    };
+
     // Forgets every player and world. Worker only, while not armed.
     void ResetHookState();
 }
@@ -557,5 +592,5 @@ extern "C" float LootExtRangeA(void* record, void* entity, std::uint32_t id, flo
 // The extended item in the scratch slot: 1 take, 0 skip. Any other item: 2, the game's own rules.
 extern "C" int LootNearDecision(std::uint32_t id);
 // Hook N, for every item while a player with rules is in a call. For the game's own pickup too: 0 if
-// the player's list has the item, or if it has to wait (kTakeWaitMs).
+// the player's list has the item, or if it has to wait (TakeWait).
 extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float distance);

@@ -88,12 +88,15 @@ namespace LootRuntime
 
         // The rules of one running call, by thread and not by the owner flag: they also hold while
         // two calls overlap. Slot i belongs to StubData::wholeOnly[i].
+        struct PlayerTakes;
         struct Watch
         {
             volatile LONG thread; // 0 = free
             LootCore::MagnetCall call;
             std::uint64_t sessionKey;
-            bool took, held;      // in this call: an item was taken, and one had to wait
+            PlayerTakes* takes;   // nullptr = no entry: with the whole-stack rule nothing is taken in this call
+            bool noteOnly;        // the key is held: the game decides alone, but its takes are remembered
+            bool held;            // an item had to wait in this call
         };
         Watch g_watches[LootPatch::kWatchSlots];
 
@@ -105,12 +108,18 @@ namespace LootRuntime
             return nullptr;
         }
 
-        // The last item each player took. Written only in that player's own calls.
-        struct LastTake
+        // The last take of each player, his for as long as he plays. A running call owns the entry through
+        // `busy`; the interlocked changes of it hand everything over to the next call, on whatever thread
+        // the game runs it. Entries are found and given away only under g_takesLock.
+        struct PlayerTakes
         {
-            std::atomic<std::uint32_t> player{ 0 }, id{ 0 }, ms{ 0 };
+            volatile LONG busy = 0;
+            std::uint32_t player = 0, world = 0, usedMs = 0; // 0 = free
+            std::uint64_t sessionKey = 0;
+            TakeWait wait;
         };
-        LastTake g_lastTakes[LootInteract::kMaxPlayers];
+        PlayerTakes g_takes[LootInteract::kMaxPlayers];
+        volatile LONG g_takesLock = 0; // held for a few loads and stores
 
         void VanillaRays(LootPatch::StubData* data)
         {
@@ -642,6 +651,58 @@ namespace LootRuntime
         return std::sqrt(sum);
     }
 
+    // ---- one take at a time ----
+
+    void TakeWait::Tick(std::uint32_t gameTick, bool counted, std::uint32_t now)
+    {
+        m_tookNow = false;
+        if (counted && gameTick == m_gameTick) // without the tick, each call is one
+            return;
+        const std::uint32_t ms = TickAge(now, m_tickMs);
+        if (m_waitedMs < kTakeWaitMs)
+            m_waitedMs += ms < kTakeTickMs ? ms : kTakeTickMs;
+        m_gameTick = gameTick;
+        m_tickMs = now;
+    }
+
+    bool TakeWait::MayTake(std::uint32_t id, std::uint32_t now, ExistsFn exists, const void* world, bool& waits)
+    {
+        waits = false;
+        for (const Left& left : m_left)
+            if (left.id == id && left.id != 0 && TickAge(now, left.ms) < kTakeRetryMs)
+                return false;
+        if (m_id == 0)
+            return true;
+        const bool same = m_id == id;
+        if (same && !m_wanted)
+            return true;
+        if (!m_tookNow) // else canTake has not seen what is on its way, gone or not
+        {
+            if (!same && !exists(world, m_id))
+            {
+                m_id = 0;
+                return true;
+            }
+            if (m_waitedMs >= kTakeWaitMs)
+            {
+                m_left[m_nextLeft++ % 4] = Left{ m_id, now };
+                m_id = 0;
+                return !same;
+            }
+        }
+        m_wanted = true;
+        waits = !same;
+        return false;
+    }
+
+    void TakeWait::Took(std::uint32_t id)
+    {
+        m_id = id;
+        m_waitedMs = 0;
+        m_wanted = false;
+        m_tookNow = true;
+    }
+
     bool WorldTracker::Update(std::uint64_t callSim, std::uint32_t callTick, std::uint32_t now)
     {
         const bool first = generation == 0;
@@ -676,8 +737,8 @@ namespace LootRuntime
     void ResetHookState()
     {
         DropTry(g_data);
-        for (LastTake& take : g_lastTakes)
-            take.player.store(0);
+        for (PlayerTakes& takes : g_takes)
+            takes = PlayerTakes{};
         g_ring.Clear();
         g_tablesWorld.store(0);
         g_tracker = WorldTracker{};
@@ -964,13 +1025,63 @@ namespace
         data->boxSize = 7.0f;
     }
 
+    // The entry of this player for one call, until ReleaseTakes. There are as many as players with
+    // rules, so a full table holds somebody who left: the one unused for longest, never one just seen.
+    // nullptr: none free, or another call of the same player is running.
+    PlayerTakes* AcquireTakes(const LootCore::MagnetCall& call, std::uint64_t sessionKey)
+    {
+        for (int i = 0; InterlockedCompareExchange(&g_takesLock, 1, 0) != 0; ++i)
+        {
+            if (i == 64)
+                return nullptr;
+            YieldProcessor();
+        }
+        PlayerTakes* found = nullptr;
+        std::uint32_t unused = 0;
+        for (PlayerTakes& takes : g_takes)
+        {
+            if (takes.player == call.playerId)
+            {
+                found = &takes;
+                break;
+            }
+            const std::uint32_t age = takes.player == 0 ? 0xFFFFFFFFu : TickAge(call.nowMs, takes.usedMs);
+            if (age >= LootInteract::kPlayerUnusedMs && age > unused && takes.busy == 0)
+            {
+                found = &takes;
+                unused = age;
+            }
+        }
+        if (found != nullptr && InterlockedCompareExchange(&found->busy, 1, 0) != 0)
+            found = nullptr;
+        if (found != nullptr)
+        {
+            // Entity ids belong to one world, and a bag to one session.
+            if (found->player != call.playerId || found->world != call.world || found->sessionKey != sessionKey)
+                found->wait = TakeWait{};
+            found->player = call.playerId;
+            found->world = call.world;
+            found->sessionKey = sessionKey;
+            found->usedMs = call.nowMs;
+            found->wait.Tick(call.gameTick, g_frame.worldTracking, call.nowMs);
+        }
+        InterlockedExchange(&g_takesLock, 0);
+        return found;
+    }
+
+    void ReleaseTakes(PlayerTakes* takes)
+    {
+        if (takes != nullptr)
+            InterlockedExchange(&takes->busy, 0);
+    }
+
     // The list and the whole-stack rule for the call that starts now, also with a menu open or every
     // row off (kFilterOnly). nullptr: the game's own work. The player's key decides alone, whatever
-    // his list says.
+    // his list says; then only the game's takes are remembered for the time after it.
     Watch* BeginWatch(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, LootCore::Decision decision,
         LootPatch::StubData* data)
     {
-        if (decision == LootCore::kVanilla || call.interactHeld || g_looseInstalled.load(std::memory_order_relaxed) == 0)
+        if (decision == LootCore::kVanilla || g_looseInstalled.load(std::memory_order_relaxed) == 0)
             return nullptr;
         for (int i = 0; i < LootPatch::kWatchSlots; ++i)
         {
@@ -980,8 +1091,10 @@ namespace
                 continue;
             watch.call = call;
             watch.sessionKey = policy.sessionKey;
-            watch.took = watch.held = false;
-            if (g_protectStacks.load(std::memory_order_relaxed) != 0)
+            watch.takes = AcquireTakes(call, policy.sessionKey);
+            watch.noteOnly = call.interactHeld;
+            watch.held = false;
+            if (!watch.noteOnly && g_protectStacks.load(std::memory_order_relaxed) != 0)
                 InterlockedExchange(&data->wholeOnly[i], static_cast<LONG>(thread));
             InterlockedIncrement(&data->watched);
             return &watch;
@@ -996,6 +1109,7 @@ namespace
             return;
         InterlockedDecrement(&data->watched);
         InterlockedExchange(&data->wholeOnly[watch - g_watches], 0);
+        ReleaseTakes(watch->takes);
         InterlockedExchange(&watch->thread, 0);
     }
 
@@ -1017,11 +1131,11 @@ namespace
         }
     }
 
-    bool StillThere(const LootCore::MagnetCall& call, std::uint32_t id)
+    bool StillThere(const void* world, std::uint32_t id)
     {
         __try
         {
-            return g_fns.lookup == nullptr || g_fns.lookup(const_cast<void*>(call.context), id) != nullptr;
+            return g_fns.lookup == nullptr || g_fns.lookup(const_cast<void*>(world), id) != nullptr;
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1029,46 +1143,26 @@ namespace
         }
     }
 
-    // One take at a time (kTakeWaitMs). False: this item waits, without any back-off.
+    // One take at a time (TakeWait). False: this item waits, without any back-off.
     bool MayTakeNow(Watch& watch, std::uint32_t id, std::uint32_t now)
     {
         if (g_protectStacks.load(std::memory_order_relaxed) == 0)
             return true;
-        bool wait = watch.took;
-        for (const LastTake& take : g_lastTakes)
-            if (!wait && take.player.load(std::memory_order_relaxed) == watch.call.playerId)
-            {
-                const std::uint32_t last = take.id.load(std::memory_order_relaxed);
-                wait = last != id && TickAge(now, take.ms.load(std::memory_order_relaxed)) < kTakeWaitMs && StillThere(watch.call, last);
-            }
-        if (wait)
+        bool waits = true;
+        if (watch.takes != nullptr && watch.takes->wait.MayTake(id, now, &StillThere, watch.call.context, waits))
+            return true;
+        if (waits)
         {
             watch.held = true;
             g_counters.heldBack.fetch_add(1, std::memory_order_relaxed);
         }
-        return !wait;
+        return false;
     }
 
-    void NoteTake(Watch& watch, std::uint32_t id, std::uint32_t now)
+    void NoteTake(Watch& watch, std::uint32_t id)
     {
-        watch.took = true;
-        LastTake* free = nullptr;
-        for (LastTake& take : g_lastTakes)
-        {
-            const std::uint32_t player = take.player.load(std::memory_order_relaxed);
-            if (player == watch.call.playerId)
-            {
-                free = &take;
-                break;
-            }
-            if (free == nullptr && (player == 0 || TickAge(now, take.ms.load(std::memory_order_relaxed)) >= kTakeWaitMs))
-                free = &take;
-        }
-        if (free == nullptr)
-            return; // every slot was used by another player just now: only this call counts
-        free->player.store(watch.call.playerId, std::memory_order_relaxed);
-        free->id.store(id, std::memory_order_relaxed);
-        free->ms.store(now, std::memory_order_relaxed);
+        if (watch.takes != nullptr)
+            watch.takes->wait.Took(id);
     }
 
     // Classification reads on first sight (hook A, inside the magnet).
@@ -1271,7 +1365,7 @@ extern "C" int LootNearDecision(std::uint32_t id)
         {
             decision = 1;
             if (watch != nullptr)
-                NoteTake(*watch, id, now);
+                NoteTake(*watch, id);
             if (entry->reasons != 0)
             {
                 // It was left for this reason before: what helped is worth a line.
@@ -1307,6 +1401,13 @@ extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float dis
     Watch* const watch = g_data != nullptr ? FindWatch(GetCurrentThreadId()) : nullptr;
     if (watch == nullptr)
         return 2;
+    if (watch->noteOnly)
+    {
+        // The game takes several at once and works them off in their order, so the last one counts.
+        if (distance < kNearTakeM)
+            NoteTake(*watch, id);
+        return 2;
+    }
     const int extended = LootNearDecision(id);
     if (extended != 2)
         return extended;
@@ -1328,10 +1429,9 @@ extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float dis
     }
     if (distance < kNearTakeM)
     {
-        const std::uint32_t ms = GetTickCount();
-        if (!MayTakeNow(*watch, id, ms))
+        if (!MayTakeNow(*watch, id, GetTickCount()))
             return 0;
-        NoteTake(*watch, id, ms);
+        NoteTake(*watch, id);
     }
     return 2;
 }

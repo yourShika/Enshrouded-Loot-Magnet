@@ -6,11 +6,12 @@ build. Keep them as a reference when you port the mod to a new Enshrouded build:
 rule in the code points to a section here. **To install and use the mod, read the [README](../README.md).**
 
 Game builds: the mod was ported to Enshrouded client builds 27054636, 27063612 and
-27093864 (sections 9.11, 9.15 and 9.17) and is also used on 27234833. On the old build
-26430625, on which it was first researched, nothing arms any more. Vulkan, Shroudtopia
-loader.
+27093864 (sections 9.11, 9.15 and 9.17), was used on 27234833 and is ported to 27410447
+(offline checks only). On the old build
+26430625, on which it was first researched, nothing arms any more. Vulkan; Shroudtopia, and
+since 2.0.0 also the Enshrouded Modloader.
 
-The in-game menu (F9) is drawn by
+Up to 1.0.0, the in-game menu (F9) was drawn by
 [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), not by this
 mod. Paths in these notes that are not in this repository belong to that project:
 `src/dllmain.cpp`, `src/rework/*` (except `exe_image.h` and `local_player_layout.h`),
@@ -3925,6 +3926,29 @@ because the bag does not count items that are still flying. The rule holds in ev
 while the key is not held, like the list: also with a menu or the map open and with every row off
 (`kFilterOnly`). With the key held, before our player is recognised and with the mod switched off, the
 game takes a part. The same goes for items that the game itself throws to the player (0x2D642A).
+
+How long the next one waits (`TakeWait`, one record per player):
+
+- Until the entity of the last one is gone (`lookup`): then it is in the bag. In the normal case only this
+  counts. In the simulation five stacks need 20 game ticks at 0.3 m and 28 at 3 m, as before.
+- An item that never goes ends the wait after 1000 ms (`kTakeWaitMs`). Each game tick in which the magnet
+  ran for this player counts with its real time, but with 50 ms at most. So a hitch, a pause or a slow
+  server can't end the wait: at least 20 ticks must really have run. The first design took 250 ms of real
+  time, and a hitch between the event and the arrival could cost the rest of a stack.
+- As long as another item waits, the last one gets no second event. If it never goes, it is left alone for
+  5 s, then tried again. So it holds up the others for a second at most (16 ms per tick; 6 s at 300 ms per
+  tick), not for as long as the player stands next to it.
+- While the key is held, the mod only remembers what the game takes last. The first item after that waits
+  for it.
+- The records are for 16 players. If none is free, nothing is taken in this call, so nothing can be lost.
+
+What can still happen, always only with a nearly full bag:
+
+- The game needs more than 20 ticks and 1000 ms of running time for a take. Then the next one may be taken
+  too early and lose its rest.
+- The game took an item by itself just before the mod recognised the player or was switched on. The mod
+  doesn't know about it, so the first item of the mod doesn't wait for it.
+- If the plan doesn't know `lookup`, only the time decides, so the game's own pickup gets one item per second.
 
 **Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
 `shelf_rays` tries 0.05/0.05 and 0.6/0.1 m for an item that is only blocked by sight, at most 6 tries

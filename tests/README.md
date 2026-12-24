@@ -37,13 +37,14 @@ build\tests\plan_check.exe "<Enshrouded folder>\enshrouded.exe"
 `docs/loot-menu.md` 2.7 and 9.x. Run it from the repository root: it reads
 `tools\lootdata\chest_components.tsv` and `packaging\esl.settings.json`.
 
-**Without exe copies (`--no-exe`)**: about 70,000 checks in about a minute. It covers the
+**Without exe copies (`--no-exe`)**: about 150,000 checks in about a minute. It covers the
 GUID tables and the forbidden-name rules, the settings file (defaults, clamping, atomic
 write, hot reload, other people's keys, and what the parser of 1.0.0 reads from it), the
 toggle protocol with the menu, the row reasons, the mode machine (solo, host, remote client)
 and the local-player rule, the loose-item classifier, the corpse, plant and chest state
 machines, the interact key and the game's own option, two players with different rules, the
-exclusion list on every way, a nearly full bag, the settings page of the launcher, the
+exclusion list on every way, a nearly full bag (also with hitches, a pause, an item that never goes and
+two players), the settings page of the launcher, the
 stubs (golden bytes, and a machine-code harness that executes them, the stub of the own
 player included) and the frozen site write (`ThreadFreeze` with machine-code threads of the
 test process). It says that this run is not enough for a release.
