@@ -1220,7 +1220,7 @@ extern "C" void LootMagnetWrapper(void* record, std::uintptr_t gate)
         return;
     }
     // Two calls at once would share the box and the item slot of the stubs. Never seen, but if it
-    // happens once, nothing is extended any more. A call that never came back counts too.
+    // happens once, nothing is extended any more.
     if (InterlockedIncrement(&g_callsInside) > 1)
     {
         g_overlapSeen.store(1, std::memory_order_seq_cst);
@@ -1239,6 +1239,12 @@ extern "C" void LootMagnetWrapper(void* record, std::uintptr_t gate)
     if (g_offsets.basicPlayerInfos != 0)
         MinimapImage::SafeReadValue(reinterpret_cast<std::uintptr_t>(record) + g_offsets.basicPlayerInfos, call.basicPlayerInfos);
     ReadInput(record, call);
-    ServerCall(call, gate, trampoline, data, g_debug.load(std::memory_order_relaxed) != 0);
-    InterlockedDecrement(&g_callsInside);
+    __try
+    {
+        ServerCall(call, gate, trampoline, data, g_debug.load(std::memory_order_relaxed) != 0);
+    }
+    __finally
+    {
+        InterlockedDecrement(&g_callsInside); // also when the magnet itself faults and somebody handles it
+    }
 }
