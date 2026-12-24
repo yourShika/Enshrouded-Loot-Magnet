@@ -476,6 +476,28 @@ namespace
             }
             CHECK(LogCount("mined_drops is ignored") == 1, "said once, however often the file changes");
         }
+        {
+            // One file for several servers: here is only a link to it.
+            const std::wstring shared = g_folder + L"\\shared.json";
+            DeleteFileW(path.c_str());
+            WriteAll(shared, File(Player(kKeyA, On())));
+            if (CreateSymbolicLinkW(path.c_str(), shared.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+            {
+                const int accepted = LogCount("1 of 1 players on");
+                SettingsFile file(path);
+                for (std::uint32_t now = 1000; now <= 20000; now += 1000)
+                    poll(file, now);
+                CHECK(isOn() && LogCount("1 of 1 players on") == accepted + 1, "a link is read once, not with every look (%d times)", LogCount("1 of 1 players on") - accepted);
+                WriteAll(shared, File(Player(kKeyA, std::string(R"("enabled":false,)") + kConsent)));
+                poll(file, 21000);
+                CHECK(!isOn(), "a change of the file behind the link counts");
+                DeleteFileW(shared.c_str());
+                poll(file, 22000);
+                CHECK(file.State() == SettingsState::kMissing, "a link to nothing is no file");
+            }
+            else
+                std::printf("symbolic links cannot be made here (error %lu): not checked\n", GetLastError());
+        }
         LootCore::PlayerPolicy out;
         CHECK(ServerPolicy(Call(infos, 4), out) == LootCore::kVanilla, "without the watcher nobody is on");
     }

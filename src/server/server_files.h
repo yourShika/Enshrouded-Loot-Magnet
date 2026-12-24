@@ -14,7 +14,8 @@ namespace LootServer
 
     enum class ReadResult { kOk, kMissing, kUnreadable };
 
-    // Size and time without opening the file.
+    // Size and time as ReadText finds them: of the file itself, also when path is a link to it. Works
+    // while another program holds the file.
     ReadResult StampOf(const std::wstring& path, FileStamp& stamp);
     // stamp: as it was before the first byte was read. A file above 4 MB is unreadable.
     ReadResult ReadText(const std::wstring& path, std::string& text, FileStamp& stamp);

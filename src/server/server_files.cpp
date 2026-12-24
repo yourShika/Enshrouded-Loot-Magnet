@@ -34,29 +34,37 @@ namespace LootServer
             File& operator=(const File&) = delete;
             bool IsOpen() const { return handle != INVALID_HANDLE_VALUE; }
         };
+
+        File Open(const std::wstring& path, DWORD access)
+        {
+            return File(CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, nullptr));
+        }
+
+        ReadResult StampOf(const File& file, FileStamp& stamp)
+        {
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!GetFileInformationByHandle(file.handle, &info))
+                return ReadResult::kUnreadable;
+            stamp.size = Join(info.nFileSizeHigh, info.nFileSizeLow);
+            stamp.time = Join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
+            return ReadResult::kOk;
+        }
     }
 
     ReadResult StampOf(const std::wstring& path, FileStamp& stamp)
     {
-        WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
-            return LastFailure();
-        stamp.size = Join(data.nFileSizeHigh, data.nFileSizeLow);
-        stamp.time = Join(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime);
-        return ReadResult::kOk;
+        const File file = Open(path, FILE_READ_ATTRIBUTES);
+        return file.IsOpen() ? StampOf(file, stamp) : LastFailure();
     }
 
     ReadResult ReadText(const std::wstring& path, std::string& text, FileStamp& stamp)
     {
-        const File file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        const File file = Open(path, GENERIC_READ);
         if (!file.IsOpen())
             return LastFailure();
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (!GetFileInformationByHandle(file.handle, &info))
+        if (StampOf(file, stamp) != ReadResult::kOk)
             return ReadResult::kUnreadable;
-        stamp.size = Join(info.nFileSizeHigh, info.nFileSizeLow);
-        stamp.time = Join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
         if (stamp.size > kMaxBytes)
             return ReadResult::kUnreadable;
         text.resize(static_cast<std::size_t>(stamp.size));
