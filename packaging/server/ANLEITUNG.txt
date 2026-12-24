@@ -1,0 +1,50 @@
+Enshrouded Loot Magnet Server @VERSION@ - Paket für den Enshrouded Modloader
+=======================================================================
+
+Was ist das?
+Der Server-Teil sammelt auf deinem eigenen Server für einzelne Spieler automatisch
+ein. Nur für Spieler, die das wollen und die du dafür freigegeben hast. Für alle
+anderen ändert sich nichts. Niemand muss an seinem Spiel etwas installieren.
+
+VERSUCH: Dieser Teil ist noch nicht auf einem laufenden Server geprüft. Sichere
+vorher den Spielstand des Servers und probiere ihn erst mit einer Kopie aus.
+
+Installieren
+1. Den Server beenden und seinen Spielstand sichern.
+2. Den Enshrouded Launcher auf dem Rechner öffnen, auf dem der Server liegt.
+3. Den Serverordner auswählen, "Paket installieren" wählen und diese Zip-Datei
+   auswählen. Nicht entpacken.
+4. Den Server mit einem Profil starten, in dem der Mod an ist.
+
+Spieler freigeben
+Nach der Installation ist niemand freigegeben.
+1. Der Spieler verbindet sich einmal mit dem Server.
+2. Im Launcher die Seite "Freigaben" öffnen, den Spieler auswählen und bestätigen,
+   dass er zugestimmt hat.
+3. Festlegen, was gesammelt wird und wie weit. Gegenstände, die er nicht will,
+   kommen auf seine eigene Ausschlussliste.
+Die Änderung wirkt ohne Neustart nach etwa zwei Sekunden.
+
+Ohne Launcher: Die Freigaben stehen in
+esl\config\<Profil>\loot_mod_server\loot_server_settings.json. Ob der Server die Datei
+angenommen hat, steht in esl\logs\esl-server.log.
+
+Gut zu wissen
+- Eine Freigabe gilt für die Welt dieses Profils. Für eine andere Welt nimm ein
+  eigenes Profil.
+- Selbst Abgebautes sammelt der Server-Teil nicht: Wem es gehört, ist dort nicht zu
+  erkennen.
+- Lose Gegenstände kommen nur, wenn der Spieler in seinem Spiel das automatische
+  Aufheben an hat.
+- Gäste und Besucher dürfen in Enshrouded keine Behälter öffnen. Für sie sammelt der
+  Mod keine Leichen, Truhen und Pflanzen.
+- Nach einem Update des Spiels schaltet sich der Mod ab, wenn er nicht mehr passt.
+
+Entfernen
+Im Launcher beim Mod auf "Entfernen".
+
+Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
+
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: MIT (siehe
+LICENSE.txt), Teile von anderen: siehe THIRD-PARTY-NOTICES.md. Nutzung auf eigene
+Gefahr.

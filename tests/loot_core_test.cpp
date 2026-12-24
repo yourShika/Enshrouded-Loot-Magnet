@@ -8912,6 +8912,47 @@ namespace
 
     // ---- settings, toggles, rows (1.2, 1.4) ----
 
+    // The settings page of the launcher (packaging/esl.settings.json) offers the defaults and limits of the mod.
+    void TestSettingsPage()
+    {
+        using namespace LootSettings;
+        std::ifstream file("packaging/esl.settings.json", std::ios::binary);
+        const std::string page((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        CHECK(!page.empty(), "packaging/esl.settings.json: run the test from the repository root");
+        const auto textOf = [](const Values& v) {
+            char text[4096];
+            return std::string(text, Serialize(v, text, sizeof(text)));
+        };
+        const std::string defaults = textOf(Values{});
+        const auto part = [](const std::string& block, const char* name) {
+            std::smatch m;
+            return std::regex_search(block, m, std::regex("\"" + std::string(name) + "\": \"?([\\w.]+)")) ? m[1].str() : std::string();
+        };
+        std::size_t offered = 0;
+        for (std::size_t at = page.find("\"file\""), next; at != std::string::npos; at = next)
+        {
+            next = page.find("\"file\"", at + 1);
+            const std::string block = page.substr(at, next - at), name = part(block, "key"), number = part(block, "default");
+            if (part(block, "file") != "loot_settings.json")
+                continue;
+            ++offered;
+            const std::string key = "\"" + name + "\": ";
+            CHECK(defaults.find(key + number) != std::string::npos, "%s: default %s", name.c_str(), number.c_str());
+            CHECK(part(block, "min").empty() == (number.find('.') == std::string::npos), "%s: numbers have limits", name.c_str());
+            for (const char* side : { "min", "max" })
+            {
+                const std::string limit = part(block, side);
+                if (limit.empty())
+                    continue;
+                Values v;
+                const std::string beyond = "{ " + key + std::to_string(std::stod(limit) + (side[1] == 'i' ? -1 : 1)) + " }";
+                CHECK(!Parse(beyond.c_str(), beyond.size(), v).malformed && textOf(v).find(key + limit) != std::string::npos, "%s: %s %s", name.c_str(),
+                    side, limit.c_str());
+            }
+        }
+        CHECK(offered == 15, "every key but version and corpse_delay_s, which only 1.0.0 uses (%zu)", offered);
+    }
+
     void TestSettings()
     {
         using namespace LootSettings;
@@ -11467,6 +11508,7 @@ int main(int argc, char** argv)
     TestWorldTracker();
     TestResultTable();
     TestSettings();
+    TestSettingsPage();
     TestSettingsVersions();
     TestToggles();
     TestInteractPass();

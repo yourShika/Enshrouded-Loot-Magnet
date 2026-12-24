@@ -1,0 +1,64 @@
+Enshrouded Loot Magnet @VERSION@ - Paket für Shroudtopia
+===================================================
+
+Was ist das?
+Der Mod sammelt für dich ein: loses Zeug vom Boden, selbst Abgebautes, die Beute
+besiegter Gegner und den Inhalt von Truhen. Jede der vier Arten hat einen eigenen
+Schalter. Was du nicht haben willst, setzt du auf die Ausschlussliste.
+Er wirkt in deiner eigenen Welt, allein oder als Gastgeber, und nur für dich.
+Mitspieler brauchen nichts zu installieren.
+
+Du brauchst
+- Windows 10 oder 11 und die Steam-Version von Enshrouded.
+- Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+Enshrouded Minimap Plus ist nicht mehr nötig. Benutzt du sie, nimm Version 2.0.0:
+Die Version 1.x hat noch ein eigenes F9-Menü.
+
+Installieren
+1. Enshrouded beenden.
+2. AutolootCoop entfernen, falls du es benutzt: AutolootCoop.dll im Ordner plugins und
+   die Dateien AutolootCoop*. Die Datei powrprof.dll nur, wenn sie von AutolootCoop
+   stammt. Verschiebe sie in einen Sicherungsordner.
+3. Diese Zip-Datei in den Spielordner entpacken (Steam: Rechtsklick auf Enshrouded,
+   Verwalten, Lokale Dateien durchsuchen). Vorhandene Dateien ersetzen. Deine
+   Einstellungen in mods\loot_mod bleiben erhalten.
+4. Das Spiel starten.
+
+Benutzen
+F9 öffnet und schließt das Menü. Pfeiltasten wählen, Leertaste schaltet um, Tab
+wechselt zur Seite "Ausschlüsse". Alles wirkt sofort und wird gespeichert.
+Zu Beginn sind an: "Nur selbst Abgebautes" und "Gegner automatisch plündern".
+
+Einstellungen
+Im Ordner mods\loot_mod: loot_settings.json (Schalter, Reichweiten), loot_menu.json
+(Taste und Platz des Menüs), loot_exclusions.json (Ausschlussliste). Änderungen gelten
+nach etwa einer Sekunde.
+
+Gut zu wissen
+- Der Test im Spiel ist für diese Version noch offen. Sichere vorher Welt und
+  Charakter.
+- Liegt in einer Leiche, Truhe oder Pflanze etwas Ausgeschlossenes, bleibt sie ganz
+  liegen. Mit E kannst du sie immer leeren.
+- Was beim Ausschließen schon zu dir fliegt, kommt noch an.
+- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie
+  gewohnt, auch Ausgeschlossenes.
+- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen.
+- Hältst du E gedrückt, gelten für lose Gegenstände nur die Regeln des Spiels.
+- Auf fremden Servern wirkt der Mod nicht.
+
+Entfernen
+Den Ordner mods\loot_mod löschen. Spieldateien werden nie verändert.
+
+Zurück zu 1.0.0
+Die alte Version liest dieselbe loot_settings.json. Die neuen Einstellungen löscht sie
+beim nächsten Speichern, und eine Ausschlussliste kennt sie nicht. Sie braucht wieder
+Enshrouded Minimap Plus 1.0.0.
+
+Probleme
+Protokoll: shroudtopia.log im Spielordner, Zeilen mit [Loot].
+Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
+
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: MIT (siehe
+Enshrouded-Loot-Magnet-LICENSE.txt), Teile von anderen: siehe
+Enshrouded-Loot-Magnet-THIRD-PARTY-NOTICES.md. Nutzung auf eigene Gefahr.

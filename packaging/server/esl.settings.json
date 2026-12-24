@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "file": "loot_server_settings.json",
+      "key": "enabled",
+      "type": "bool",
+      "label": {
+        "de": "Automatisches Sammeln auf diesem Server"
+      },
+      "help": {
+        "de": "Gilt nur für Spieler, die du unter „Freigaben“ auf ihren Wunsch freigegeben hast."
+      },
+      "default": false,
+      "live": true
+    },
+    {
+      "file": "loot_server_settings.json",
+      "key": "observe_only",
+      "type": "bool",
+      "label": {
+        "de": "Nur beobachten"
+      },
+      "help": {
+        "de": "Der Mod prüft nur, ob er zu dieser Version des Servers passt. Er ändert und sammelt nichts."
+      },
+      "default": false,
+      "live": true
+    }
+  ]
+}
