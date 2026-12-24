@@ -7,6 +7,7 @@
 
 #include "loot/loot_engine.h"
 #include "loot/loot_plan.h"
+#include "server/known_code.h"
 #include "server/seen_players.h"
 #include "server/settings_file.h"
 #include "server/server_policy.h"
@@ -115,7 +116,8 @@ namespace
 
     // Everything or nothing: a server build that fits only in part is an unknown one, so there may be no
     // message about a part that is off either. The client has the same places, so it is told apart by a
-    // system that only the client has.
+    // system that only the client has. And the counts say nothing about what the functions do, so their
+    // code has to be the known one.
     void Resolve(ServerMod& mod)
     {
         const bool ok = LootEngine::Resolve(mod.config, mod.engine);
@@ -123,16 +125,26 @@ namespace
             return;
         const LootEngine::Status& engine = mod.engine;
         const bool complete = ok && engine.sitesFound == engine.sitesNeeded && engine.helpersFound == engine.helpersNeeded && engine.message[0] == 0;
-        const bool client = ok && LootPlan::FindNamedSystemDescriptorRva(MinimapImage::CurrentProcessImage(), "client_player_focus") != 0;
+        const MinimapImage::ImageView image = MinimapImage::CurrentProcessImage();
+        const bool client = ok && LootPlan::FindNamedSystemDescriptorRva(image, "client_player_focus") != 0;
+        const char* changed = nullptr;
+        if (complete && !client)
+        {
+            LootPlan::Plan plan;
+            LootPlan::ResolvePlan(image, plan);
+            changed = FirstUnknownCode(image, plan);
+        }
         Log(ESL_LOG_INFO, "found " + std::to_string(engine.sitesFound) + " of " + std::to_string(engine.sitesNeeded) + " sites and " +
             std::to_string(engine.helpersFound) + " of " + std::to_string(engine.helpersNeeded) + " helpers");
-        if (complete && !client)
+        if (complete && !client && changed == nullptr)
         {
             mod.stage = Stage::kReady;
             return;
         }
-        Log(ESL_LOG_WARN, std::string("this build is not supported, nothing is changed: ") +
-            (client ? "this is not a dedicated server" : engine.message[0] != 0 ? engine.message : "not every place was found"));
+        Log(ESL_LOG_WARN, "this build is not supported, nothing is changed: " +
+            (client ? "this is not a dedicated server"
+             : changed != nullptr ? std::string("the code of ") + changed + " is not the known one"
+             : engine.message[0] != 0 ? engine.message : "not every place was found"));
         // Only the engine knows whether another mod is the reason. MayWriteCode still says no.
         if (!ok && !ObserveOnly(mod))
             Arm(mod);

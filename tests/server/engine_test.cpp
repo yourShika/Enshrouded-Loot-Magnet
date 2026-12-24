@@ -10,6 +10,7 @@
 
 #include "loot/loot_plan.h"
 #include "sdk/esl_sdk.h"
+#include "server/known_code.h"
 
 #include <winternl.h>
 
@@ -282,6 +283,19 @@ namespace
         CheckPatches(false);
     }
 
+    // The same for a copy with one change, whatever the reason: it does not fit, or somebody was here.
+    void RefusedAsChanged(const char* what)
+    {
+        g_image.Remember();
+        WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
+        Start();
+        const ULONGLONG start = GetTickCount64();
+        while (g_status == ESL_STATUS_STARTING && GetTickCount64() - start < kStartMs)
+            TickFor(200);
+        CHECK(g_status == ESL_STATUS_UNSUPPORTED || g_status == ESL_STATUS_CONFLICT, "%s differs: refused (%d: %s)", what, g_status, g_statusText.c_str());
+        CheckPatches(false);
+    }
+
     void CaseDuplicate()
     {
         CHECK(EslClaimMod(L"loot_mod_server") == 1, "another copy was here first");
@@ -296,6 +310,71 @@ namespace
         LootPlan::ResolvePlan(g_image.View(), plan);
         const int number = std::atoi(name.substr(name.find('-') + 1).c_str());
         return name.rfind("site-", 0) == 0 ? plan.sites[number].rva : plan.helpers[number];
+    }
+
+    // The functions of known_code.h, then the three that the plan compares whole.
+    std::vector<LootServer::CodePlace> AllPlaces()
+    {
+        LootPlan::Plan plan;
+        LootPlan::ResolvePlan(g_image.View(), plan);
+        std::vector<LootServer::CodePlace> places = LootServer::PlacesOf(g_image.View(), plan);
+        places.push_back({ "gate helper", plan.gateHelper });
+        places.push_back({ "rights helper", plan.rightsHelper });
+        places.push_back({ "pickup resolver", plan.pickupResolver });
+        return places;
+    }
+
+    // For known_code.py.
+    void CasePlaces()
+    {
+        const std::vector<LootServer::CodePlace> places = AllPlaces();
+        for (std::size_t i = 0; i + 3 < places.size(); ++i)
+            std::printf("place %zu 0x%llX %s\n", i, static_cast<unsigned long long>(places[i].rva), places[i].name);
+    }
+
+    // Every single byte of every function counts, except the addresses of other code and data.
+    void CaseKnownCode()
+    {
+        LootPlan::Plan plan;
+        LootPlan::ResolvePlan(g_image.View(), plan);
+        std::vector<std::uint8_t> copy(g_image.original);
+        const MinimapImage::ImageView view{ copy.data(), copy.size(), g_image.View().runtimeBase };
+        const char* first = LootServer::FirstUnknownCode(view, plan);
+        CHECK(first == nullptr, "the unchanged code is known, but not %s", first != nullptr ? first : "");
+        const std::vector<LootServer::CodePlace> places = LootServer::PlacesOf(view, plan);
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < places.size(); ++i)
+        {
+            const std::string name = places[i].name;
+            const std::vector<std::uint16_t> fields = LootServer::AddressFieldsOf(i);
+            std::uint8_t* const code = copy.data() + places[i].rva;
+            std::vector<bool> address(LootServer::LengthOf(i));
+            for (const std::uint16_t field : fields)
+                for (int k = 0; k < 4; ++k)
+                    address[field + k] = true;
+            std::size_t missed = 0;
+            for (std::size_t at = 0; at < address.size(); ++at)
+            {
+                if (address[at])
+                    continue;
+                code[at] ^= 1;
+                const char* found = LootServer::FirstUnknownCode(view, plan);
+                missed += found == nullptr || name != found ? 1 : 0;
+                code[at] ^= 1;
+                ++changed;
+            }
+            CHECK(missed == 0, "%s: %zu changed bytes were not noticed", name.c_str(), missed);
+            // The jumps of these two are followed, so they must lead to the known code.
+            const bool followed = name == "query" || name == "keyHeld";
+            for (const std::uint16_t field : fields)
+                code[field] ^= 0x40;
+            CHECK((LootServer::FirstUnknownCode(view, plan) == nullptr) == !followed, "%s: only its addresses differ", name.c_str());
+            for (const std::uint16_t field : fields)
+                code[field] ^= 0x40;
+        }
+        std::printf("%zu functions, %zu single changed bytes\n", places.size(), changed);
+        LootPlan::Plan nothing;
+        CHECK(LootServer::FirstUnknownCode(view, nothing) != nullptr, "nothing found is not known");
     }
 
     using OpenFn = int32_t(ESL_CALL*)(const EslHost*, EslMod*);
@@ -365,6 +444,12 @@ int wmain(int argc, wchar_t** argv)
         {
             Refused(ESL_STATUS_UNSUPPORTED, "noch nicht unterstützt");
             CHECK(LogCount("this is not a dedicated server") + LogCount("not every place was found") >= 1, "the log says why");
+            // The client is another program with the same functions at other addresses. So a build in which
+            // they only moved is not taken for a changed one.
+            LootPlan::Plan plan;
+            LootPlan::ResolvePlan(g_image.View(), plan);
+            const char* const unknown = LootServer::FirstUnknownCode(g_image.View(), plan);
+            CHECK(unknown == nullptr, "moved code is known code, but not %s", unknown != nullptr ? unknown : "");
         }
         else if (name == "autoloot")
             Refused(ESL_STATUS_CONFLICT, "Ein anderer Mod");
@@ -375,6 +460,22 @@ int wmain(int argc, wchar_t** argv)
             Poke(entry, &jump, 1);
             Refused(ESL_STATUS_CONFLICT, "Ein anderer Mod");
         }
+        else if (name == "places")
+            CasePlaces();
+        else if (name == "known-code")
+            CaseKnownCode();
+        else if (name.rfind("body-", 0) == 0)
+        {
+            // Only the function itself differs. All its callers still lead to it.
+            const std::vector<LootServer::CodePlace> places = AllPlaces();
+            const std::size_t number = static_cast<std::size_t>(std::atoi(name.c_str() + 5));
+            CHECK(number < places.size() && places[number].rva != 0, "%s is in the unchanged file", name.c_str());
+            // Of the magnet a byte in the middle: its first one is a patched place.
+            const std::uint64_t at = places[number].rva + (number == 0 ? LootServer::LengthOf(0) / 2 : 0);
+            const auto other = static_cast<std::uint8_t>(g_image.base[at] ^ 0x5A);
+            Poke(at, &other, 1);
+            RefusedAsChanged(places[number].name);
+        }
         else if (name.rfind("site-", 0) == 0 || name.rfind("helper-", 0) == 0)
         {
             const std::uint64_t place = PlaceOf(name);
@@ -383,14 +484,7 @@ int wmain(int argc, wchar_t** argv)
             Poke(place, &other, 1);
             if (name[0] == 'h')
                 CHECK(BendCalls(place) > 0, "%s has callers", name.c_str());
-            g_image.Remember();
-            WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-            Start();
-            const ULONGLONG start = GetTickCount64();
-            while (g_status == ESL_STATUS_STARTING && GetTickCount64() - start < kStartMs)
-                TickFor(200);
-            CHECK(g_status == ESL_STATUS_UNSUPPORTED || g_status == ESL_STATUS_CONFLICT, "%s differs: refused (%d: %s)", name.c_str(), g_status, g_statusText.c_str());
-            CheckPatches(false);
+            RefusedAsChanged(name.c_str());
         }
         else
             CHECK(false, "unknown case %s", name.c_str());

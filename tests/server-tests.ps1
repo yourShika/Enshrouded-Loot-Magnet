@@ -106,10 +106,11 @@ if (Test-Wanted "dll") {
 if (Test-Wanted "engine") {
     if (-not $ServerExe -or -not $ClientExe) { Write-Host "== engine skipped: -ServerExe and -ClientExe are needed. This run is not enough for a release" }
     else {
-        Invoke-Compile "enshrouded_server.exe" @("tests\server\engine_test.cpp", "src\loot\loot_plan.cpp")
+        Invoke-Compile "enshrouded_server.exe" @("tests\server\engine_test.cpp", "src\server\known_code.cpp", "src\loot\loot_plan.cpp")
         Copy-Item "$out\enshrouded_server.exe" "$out\other_program.exe" -Force
-        $cases = @("server", "observe", "damaged", "duplicate", "client", "autoloot", "hooked", "other-program") +
-            (0..7 | Where-Object { $_ -ne 5 } | ForEach-Object { "site-$_" }) + (0..12 | ForEach-Object { "helper-$_" })
+        $cases = @("server", "observe", "damaged", "duplicate", "client", "autoloot", "hooked", "other-program", "places", "known-code") +
+            (0..7 | Where-Object { $_ -ne 5 } | ForEach-Object { "site-$_" }) + (0..12 | ForEach-Object { "helper-$_" }) +
+            (0..23 | ForEach-Object { "body-$_" })
         foreach ($case in $cases) {
             if ($EngineCase.Count -ne 0 -and $EngineCase -notcontains $case) { continue }
             $folder = New-Folder "engine-$case"

@@ -1,0 +1,129 @@
+"""Writes src/server/known_code_table.h: what the code that the hooks rely on looks like in the server
+build that was examined. Needed for a new build of the server, and only after that code was read.
+
+  1. server-tests.ps1 -Only engine -EngineCase places -ServerExe <copy> -ClientExe <copy>
+     prints one line per function: "place <number> 0x<address> <name>".
+  2. python tests/server/known_code.py <server exe copy> <file with these lines> <dumpbin.exe>
+
+The exe is only read. The table holds lengths, hashes and the places of address fields, no code."""
+import bisect
+import os
+import re
+import struct
+import subprocess
+import sys
+
+BASE = 0x140000000
+
+
+def load(path):
+    data = open(path, 'rb').read()
+    pe = struct.unpack_from('<I', data, 0x3C)[0]
+    sections, optional = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
+    image = bytearray(struct.unpack_from('<I', data, pe + 24 + 56)[0])
+    headers = struct.unpack_from('<I', data, pe + 24 + 60)[0]
+    image[:headers] = data[:headers]
+    for i in range(sections):
+        size, rva, raw_size, raw = struct.unpack_from('<4I', data, pe + 24 + optional + 40 * i + 8)
+        n = min(size, raw_size)
+        image[rva:rva + n] = data[raw:raw + n]
+    rva, size = struct.unpack_from('<2I', data, pe + 24 + 112 + 3 * 8)
+    pieces = [struct.unpack_from('<3I', image, rva + i) for i in range(0, size, 12)]
+    return bytes(image), sorted(piece for piece in pieces if piece[0])
+
+
+def unwind_end(image, functions, start):
+    """End of a function that may be split into chained pieces; start itself for one without unwind data."""
+    end, i = start, bisect.bisect_left(functions, (start, 0, 0))
+    while i < len(functions) and functions[i][0] == end:
+        if end != start and not image[functions[i][2]] >> 3 & 4:
+            break  # the next function
+        end = functions[i][1]
+        i += 1
+    return end
+
+
+def instructions(dumpbin, exe, start, length):
+    """(address, bytes, text) from dumpbin."""
+    text = subprocess.run([dumpbin, '/nologo', '/disasm', f'/range:0x{BASE + start:X},0x{BASE + start + length:X}', exe],
+                          capture_output=True, text=True, check=True, creationflags=0x08000000).stdout
+    out = []
+    for line in text.splitlines():
+        first = re.match(r'  ([0-9A-F]{16}): ((?:[0-9A-F]{2} )*[0-9A-F]{2})(?:\s+(\S.*))?$', line)
+        more = re.match(r' {20}((?:[0-9A-F]{2} )*[0-9A-F]{2})\s*$', line)
+        if first:
+            out.append([int(first[1], 16) - BASE, bytes.fromhex(first[2]), first[3] or ''])
+        elif more:
+            out[-1][1] += bytes.fromhex(more[1])
+    return out
+
+
+def examine(image, functions, dumpbin, exe, start):
+    known_end, code = unwind_end(image, functions, start), []
+    for at, raw, text in instructions(dumpbin, exe, start, max(known_end - start, 0) + 1024):
+        if at >= known_end and text.startswith('int ') and raw == b'\xCC':
+            break
+        if known_end > start and at >= known_end:
+            break
+        code.append((at, raw, text))
+    else:
+        sys.exit(f'0x{start:X}: no end found')
+    end = code[-1][0] + len(code[-1][1])
+    if b''.join(raw for _, raw, _ in code) != image[start:end]:
+        sys.exit(f'0x{start:X}: the listing is not the file')
+    fields = []
+    for at, raw, text in code:
+        target = re.search(r'\b0000000(1[0-9A-F]{8})(?:h\]|$)', text)
+        if not target:
+            continue
+        rva = int(target[1], 16) - BASE
+        if start <= rva < end:
+            continue  # inside: the distance never changes
+        after = at + len(raw)
+        hits = [i for i in range(1, len(raw) - 3) if struct.unpack_from('<i', raw, i)[0] == rva - after]
+        if len(hits) != 1:
+            sys.exit(f'0x{at:X}: address field not clear: {text}')
+        fields.append(at - start + hits[0])
+    code_bytes = bytearray(image[start:end])
+    for field in fields:
+        code_bytes[field:field + 4] = bytes(4)
+    value = 0xCBF29CE484222325
+    for byte in code_bytes:
+        value = (value ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return end - start, value, fields
+
+
+def main():
+    exe, places, dumpbin = sys.argv[1:4]
+    image, functions = load(exe)
+    rows, all_fields = [], []
+    for line in open(places, encoding='utf-8'):
+        place = re.search(r'place (\d+) 0x([0-9A-F]+) (.+)', line)
+        if not place:
+            continue
+        if int(place[1]) != len(rows):
+            sys.exit('the places are not in order')
+        length, value, fields = examine(image, functions, dumpbin, exe, int(place[2], 16))
+        rows.append(f'        {{ {length}, {len(all_fields)}, {len(fields)}, 0x{value:016X}ull }}, // {place[3].strip()}')
+        all_fields += fields
+    stamp = struct.unpack_from('<I', image, struct.unpack_from('<I', image, 0x3C)[0] + 8)[0]
+    lines = ['#pragma once',
+             '// Generated by tests/server/known_code.py from the server exe with the time stamp '
+             f'0x{stamp:08X}. Do not edit.', '',
+             '#include <cstdint>', '', 'namespace LootServer', '{', '    struct KnownCode', '    {',
+             '        std::uint32_t length;',
+             '        std::uint16_t firstField, fields; // in kAddressFields',
+             '        std::uint64_t hash;', '    };', '',
+             '    // In the order of PlacesOf (known_code.cpp).', '    constexpr KnownCode kKnownCode[] = {', *rows, '    };', '',
+             '    // Offsets of 4-byte fields that hold the distance to other code or data.',
+             '    constexpr std::uint16_t kAddressFields[] = {']
+    for i in range(0, len(all_fields), 16):
+        lines.append('        ' + ' '.join(f'{f},' for f in all_fields[i:i + 16]))
+    lines += ['    };', '}', '']
+    target = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'server', 'known_code_table.h')
+    with open(target, 'w', encoding='utf-8', newline='\n') as file:
+        file.write('\n'.join(lines))
+    print(f'{len(rows)} functions, {len(all_fields)} address fields')
+
+
+main()
