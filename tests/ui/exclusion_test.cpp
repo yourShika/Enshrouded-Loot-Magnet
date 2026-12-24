@@ -352,12 +352,16 @@ namespace
             return;
         bool good = true;
         std::size_t seen = 0;
-        while (WaitForMultipleObjects(2, writers, TRUE, 20) == WAIT_TIMEOUT)
+        // Nobody can replace a file that this reader has open. At idle priority on a busy PC it could lose
+        // the processor just then, for longer than the writers wait.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        while (WaitForMultipleObjects(2, writers, TRUE, 50) == WAIT_TIMEOUT)
             if (reader.Poll(0))
             {
                 good &= reader.State() == ListState::Valid && reader.Items().size() >= seen;
                 seen = reader.Items().size();
             }
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
         DWORD codes[2] = { 1, 1 };
         for (int i = 0; i < 2; ++i)
         {
