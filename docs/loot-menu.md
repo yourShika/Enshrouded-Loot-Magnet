@@ -3928,6 +3928,24 @@ game takes a part. The same goes for items that the game itself throws to the pl
 within 3 m. The two offsets are in our stub
 page and are the game's own values outside of a call of a player with rules, also after a fault.
 
+**Helper functions.** Most of them are found by the calls in the magnet, which says nothing about what
+they do. So the plan also compares their code with `kHelperCode`: whole functions, or the first 0x3C to
+0x4D bytes of the box query (behind its jump: 0x31), `knowledge`, the list release and `canTake`, with
+wildcards for addresses. The bytes are the same in the clients 27054636, 27063612 and 27410447 and in the
+server 27410447. Other code, also another program's jump at the start, turns off only what needs the
+function, and the log names it, for example `lookup at 0x9B93F0 is not the known function`:
+
+| Function | Off with other code |
+|---|---|
+| `playerId`, the role check | everything |
+| `lookup`, `getComponent`, `staticComponent`, `hasComponent` | rows 1 to 4 |
+| `canTake`, `keyHeld` | loose items (rows 1 and 2) |
+| `actorState` | corpses (row 3) |
+| the others: query, time, queues, events, `knowledge`, list | rows 3, 4 and the plants of row 1 |
+
+A change behind the compared bytes of the long functions is not noticed on the client. The server part
+compares them in full.
+
 **Log.** `attempt ...` per corpse, chest and plant, `item ...` per loose item and reason. Then ` | ` and the
 old details. The engine knows no item names (`name=-`). What the game drops before our hook (near a base)
 can't be seen and has no line.

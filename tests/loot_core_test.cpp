@@ -632,6 +632,104 @@ namespace
         void Restore(std::uint64_t rva, std::size_t length) { std::memcpy(copy.data() + rva, vanilla.data() + rva, length); }
     };
 
+    // The first bytes of every function of the game that the mod calls or relies on. Any other code
+    // there turns off what needs it, and the message names it; an address inside it may differ. The
+    // table is written down here on its own, not taken from loot_plan.cpp. Every eighth byte is
+    // changed, and the last one. For any supported exe, also the server's.
+    void TestHelperEntries(const char* name, const std::vector<std::uint8_t>& vanilla, const MinimapImage::ImageView& base)
+    {
+        using namespace LootPlan;
+        constexpr std::uint32_t kAll = 0x7F & ~kFeaturePrompt; // the server has no prompt
+        constexpr std::uint32_t kBoth = kFeatureLoose | kFeaturePass, kKeyHeld = kHelperTotal;
+        struct Entry
+        {
+            std::uint32_t helper;
+            const char* named;                    // in one of the messages
+            std::uint32_t off;                    // the features that need it
+            std::uint32_t length;                 // whole functions, or up to a whole instruction
+            std::initializer_list<std::uint32_t> addresses; // rel32 and disp32 fields that may differ
+            std::uint32_t jump = 0;               // offset of the jmp to the rest of it, which is meant then
+        };
+        const Entry entries[] = {
+            { kHelperQuery, "query", kFeaturePass, 0x21, {} },
+            { kHelperQuery, "query", kFeaturePass, 0x31, {}, 0x20 },
+            { kHelperLookup, "lookup", kBoth, 0x4C, { 0x1E } },
+            { kHelperGetComponent, "getComponent", kBoth, 0x76, { 0x6B } },
+            { kHelperPlayerId, "playerId", kAll, 0x2A, {} },
+            { kHelperTime, "time", kFeaturePass, 0x35, {} },
+            { kHelperAcceptAlloc, "AcceptOfferedInteractionEvent", kFeaturePass, 0x0E, {} },
+            { kHelperQueueHandle, "queueHandle", kFeaturePass, 8, {} },
+            { kHelperQueueStorage, "queueStorage", kFeaturePass, 8, {} },
+            { kHelperEventAlloc, "eventAlloc", kFeaturePass, 0x7B, { 0x62 } },
+            { kHelperKnowledge, "knowledge", kFeaturePass, 0x3C, { 0x1D, 0x30 } },
+            { kHelperIsRemote, "world role", kAll, 0x0E, { 0x05 } }, // the offset of the role: read from here
+            { kHelperStatic, "staticComponent", kBoth, 0x4D, {} },
+            { kHelperHas, "hasComponent", kBoth | kFeatureBody, 0x17, {} },
+            { kHelperListAllocFn, "listAlloc", kFeaturePass, 0x43, { 0x3F } },
+            { kHelperListCleanup, "listCleanup", kFeaturePass, 0x40, {} },
+            { kHelperCanTake, "canTake", kFeatureLoose, 0x4D, { 0x08, 0x34, 0x42 } },
+            { kHelperActorState, "actorState", kFeatureBody, 0x3D, {} },
+            { kKeyHeld, "keyHeld", kFeatureLoose, 1, {} },
+            { kKeyHeld, "keyHeld", kFeatureLoose, 0x1F, {}, kHelperTotal },
+        };
+
+        std::vector<std::uint8_t> copy = vanilla;
+        MinimapImage::ImageView view = base;
+        view.bytes = copy.data();
+        static Plan plan, changed;
+        ResolvePlan(view, plan);
+        const std::uint32_t before = plan.okFeatures;
+        CHECK((before & kAll) == kAll && !plan.conflict && plan.helpersResolved == kHelperCount && plan.worldTracking,
+            "%s: accepted (features 0x%X, %d of %d helpers)", name, before, plan.helpersResolved, static_cast<int>(kHelperCount));
+        if ((before & kAll) != kAll)
+            return;
+        int refused = 0, accepted = 0, wrong = 0;
+        for (const Entry& e : entries)
+        {
+            std::uint64_t rva = e.helper == kKeyHeld ? plan.keyHeld : plan.helpers[e.helper];
+            if (e.jump != 0)
+            {
+                const std::uint64_t jump = rva + (e.jump == kHelperTotal ? 0 : e.jump);
+                rva = jump + 5 + static_cast<std::int64_t>(static_cast<std::int32_t>(ReadU32(view, jump + 1)));
+            }
+            int missed = 0, firstMissed = -1;
+            for (std::uint32_t i = 0; i < e.length; ++i)
+            {
+                bool address = false, lowByte = false;
+                for (std::uint32_t field : e.addresses)
+                {
+                    address = address || (i >= field && i < field + 4);
+                    lowByte = lowByte || i == field;
+                }
+                if (address ? !lowByte : i % 8 != 0 && i + 1 != e.length)
+                    continue;
+                copy[rva + i] ^= 8;
+                ResolvePlan(view, changed);
+                copy[rva + i] = vanilla[rva + i];
+                bool named = false;
+                for (const auto& message : changed.failMessage)
+                    named = named || std::strstr(message, e.named) != nullptr;
+                const std::uint32_t want = address ? before : e.off == kAll ? 0u : before & ~e.off;
+                const bool ok = changed.okFeatures == want && !changed.conflict && named != address;
+                if (!ok)
+                {
+                    ++missed;
+                    firstMissed = firstMissed < 0 ? static_cast<int>(i) : firstMissed;
+                }
+                (address ? accepted : refused) += ok ? 1 : 0;
+            }
+            CHECK(missed == 0, "%s: %s%s at 0x%llX: %d changes not refused for the right rows with its name, the first at +0x%X", name, e.named,
+                e.jump != 0 ? ", behind its jump" : "", rva, missed, firstMissed);
+            wrong += missed;
+        }
+        // Another program's jump at the start of canTake: the mod must not build on it.
+        copy[plan.helpers[kHelperCanTake]] = 0xE9;
+        ResolvePlan(view, changed);
+        CHECK(!changed.Has(kFeatureLoose) && std::strstr(changed.failMessage[1], "canTake") != nullptr, "%s: hooked canTake: '%s'", name, changed.failMessage[1]);
+        std::printf("%s: %zu entries, %d changed bytes refused, %d other addresses accepted, %d wrong\n", name,
+            sizeof(entries) / sizeof(entries[0]), refused, accepted, wrong);
+    }
+
     void TestLayoutDrift(const Build& b, const std::vector<std::uint8_t>& vanilla, const MinimapImage::ImageView& base)
     {
         using namespace LootPlan;
@@ -651,8 +749,8 @@ namespace
         // The role byte (9.9).
         d.Set("the role check compares another role", remote + 9, { 2 }, nothing);
         CHECK(d.plan.frameRole == 0, "no role offset");
-        d.Byte("another register in the tick load", time + 5, Want{}, 1);
-        CHECK(!d.plan.worldTracking, "changed time helper: no world tracking, still armed");
+        d.Byte("another register in the tick load", time + 5, noPass, 1);
+        CHECK(!d.plan.worldTracking, "changed time helper: no world tracking, the loose items still armed");
 
         // Entry, player position and scale, box.
         d.Pattern("entry", b.At(0x2F4960),
@@ -660,7 +758,7 @@ namespace
             "48 8B CF 48 89 7C 24 30 E8 ?? ?? ?? ?? 84 C0 0F 85 ?? ?? ?? ?? 48 89 B4 24 ?? ?? ?? ?? 48 8D 54 24 48 "
             "48 8B CF 44 0F 29 ?? 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 43 ?? 48 8D 95 ?? ?? ?? ?? F3 0F 10 2D", nothing);
         d.Target("another function decides the role", b.At(0x2F498A), time, nothing);
-        d.Target("another function gives the player id", b.At(0x2F49B0), time, noRights);
+        d.Target("another function gives the player id", b.At(0x2F49B0), time, nothing);
         d.Byte("another frame base", b.At(0x2F4970), Want{ kNoLoose & kNoPass });
         d.Pattern("scale", b.At(0x2F49C7), "0F 57 C9 F3 44 0F 10 15", Want{ kNoLoose & kNoPass });
         d.Byte("player position from another slot", b.At(0x2F49B7), Want{ kNoLoose & kNoPass });
@@ -703,7 +801,7 @@ namespace
         d.Byte("MovementColliderConfig from another slot", b.At(0x2F4DF1), noLoose);
         d.Target("another skip target in the loop", b.At(0x2F4D33), b.At(0x2F4DC5), noPickup);
         d.Target("another getComponent in the loop", b.At(0x2F4D49), stat, Want{ kNoLoose & kNoPass & kNoBody, false });
-        d.Target("another staticComponent", b.At(0x2F4DFB), get, noPickup);
+        d.Target("another staticComponent", b.At(0x2F4DFB), get, Want{ kNoLoose & kNoPass & kNoBody, false });
 
         // hasComponent: the same function after hook A, found by its body.
         const char* hasBody = "48 8B 41 18 0F B7 0A 8B D1 48 C1 EA 06 48 8B 04 D0 48 D3 E8 24 01 C3";
@@ -11613,12 +11711,15 @@ int main(int argc, char** argv)
     std::string exePath, oldPath, serverPath, dumps;
     std::vector<std::string> prevPaths; // the supported builds after kBuilds[0], in that order
     std::vector<std::string> clientPaths; // kFocusBuilds, in that order
+    std::vector<std::string> entryPaths;  // any supported exe, client or server; also with --no-exe
     const char* dumpStubs = nullptr;
     bool noExe = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--no-exe") == 0)
             noExe = true;
+        else if (std::strcmp(argv[i], "--entries") == 0 && i + 1 < argc)
+            entryPaths.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--dump-stubs") == 0 && i + 1 < argc)
             dumpStubs = argv[++i];
         else if (std::strcmp(argv[i], "--prev") == 0 && i + 1 < argc)
@@ -11699,6 +11800,7 @@ int main(int argc, char** argv)
             TestIdentitySite(what.c_str(), copy, copyView, b.shift != 0 ? 0x2B8010 : 0x2B7EE0);
             TestConflict(b, copy, copyView);
             TestLayoutDrift(b, copy, copyView);
+            TestHelperEntries(what.c_str(), copy, copyView);
             if (i != 0)
             {
                 // The same stubs, byte for byte, from this build's plan.
@@ -11724,14 +11826,20 @@ int main(int argc, char** argv)
             {
                 const std::string what = std::string("exe ") + kFocusBuilds[i].name;
                 if (LoadExe(what.c_str(), clientPaths[i], kFocusBuilds[i].sha256, copy, copyView))
+                {
                     TestIdentitySite(what.c_str(), copy, copyView, kFocusBuilds[i].function);
+                    TestHelperEntries(what.c_str(), copy, copyView);
+                }
             }
             LootIdentity::Site site;
             char message[200] = {};
             if (LoadExe("server exe 27410447", serverPath, kServerExe, copy, copyView))
+            {
+                TestHelperEntries("server exe 27410447", copy, copyView);
                 CHECK(!LootIdentity::ResolveSite(copyView, site, message, sizeof(message)) && site.call == 0 &&
                         std::strcmp(message, "system client_player_focus not found") == 0,
                     "the server has no own player: '%s'", message);
+            }
         }
         if (haveNew && haveOld)
         {
@@ -11739,6 +11847,15 @@ int main(int argc, char** argv)
                 dumps = oldPath.substr(0, oldPath.find_last_of("\\/") + 1) + "..\\alc\\rpm\\live";
             TestOldExe(oldImage, oldView, kBuilds[0], view, dumps);
         }
+    }
+    for (const std::string& path : entryPaths)
+    {
+        std::vector<std::uint8_t> file, copy;
+        MinimapImage::ImageView copyView;
+        const bool ok = ReadFile(path, file) && MapImage(file, copy, copyView);
+        CHECK(ok, "--entries '%s' is not a readable exe", path.c_str());
+        if (ok)
+            TestHelperEntries(path.substr(path.find_last_of("\\/") + 1).c_str(), copy, copyView);
     }
     if (!plan.Has(LootPlan::kFeatureLoose))
         plan = SyntheticPlan();

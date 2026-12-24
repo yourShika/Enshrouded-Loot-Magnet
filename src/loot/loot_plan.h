@@ -9,7 +9,9 @@
 //     (AutolootCoop) is known to patch, then its vanilla opcode bytes are compared;
 //   - anchor not found / not unique                  -> the feature fails (reason 2),
 //   - anchor found but the vanilla bytes differ      -> conflict (reason 3, all rows),
-//   - rel32/disp32 fields are checked semantically (targets, constants), not byte for byte.
+//   - rel32/disp32 fields are checked semantically (targets, constants), not byte for byte;
+//   - the game's functions that the mod calls or relies on must have the known code, too: other code
+//     fails the features that need the function, and the message names it.
 // RVAs in comments and failure messages are build 27054636 (image base 0x140000000). This
 // version targets its hotfix 27063612, where the helpers from 0x816700 up are 0x90 lower
 // (docs/loot-menu.md 9.15). They appear only in comments, logs and tests.

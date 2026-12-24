@@ -294,6 +294,89 @@ namespace LootPlan
         constexpr std::uint32_t kSceneIdKeyMask = 0x02;
         constexpr std::uint32_t kSceneIdScan = 0xC0;
 
+        // What the functions of the game look like that the mod calls or relies on. The sites only prove
+        // that the magnet calls them, not that they still do the same. Whole functions, or for long ones
+        // the first 0x3C to 0x4D bytes, with wildcards for the addresses in them; identical in the
+        // clients 27054636, 27063612 and 27410447 and in the server 27410447.
+        struct HelperCode
+        {
+            const char* name;                           // for the log
+            const char* entry;
+            const char* behind;                         // if the entry ends with a jmp to the function: what is there
+        };
+        constexpr HelperCode kHelperCode[] = {          // by HelperId
+            { "query",
+                "40 53 0F B6 44 24 38 4D 8B D1 44 8B 4C 24 30 4D 8B D8 48 8B CA 88 44 24 30 4D 8B C2 49 8B D3 5B "
+                "E9 ?? ?? ?? ??",
+                "48 8B C4 48 89 50 10 55 53 56 57 41 54 41 56 41 57 48 8D 68 98 48 81 EC 30 01 00 00 48 8B 1A 4C "
+                "8B E2 44 0F 29 40 98 48 8D 95 88 00 00 00 48 8B F1" },
+            { "lookup",
+                "40 53 48 83 EC 20 48 8B 01 89 54 24 38 48 8D 54 24 38 48 8B 58 30 48 8D 8B 48 01 00 00 E8 ?? ?? "
+                "?? ?? 48 3B 83 58 01 00 00 73 19 48 8B 8B 88 01 00 00 48 8D 04 C1 48 85 C0 74 09 48 8B 00 48 83 "
+                "C4 20 5B C3 33 C0 48 83 C4 20 5B C3",
+                nullptr },
+            { "getComponent",
+                "4C 8B D2 4C 8B C9 4D 85 C0 74 5D 48 85 D2 74 58 45 0F B7 00 4C 8B 5A 18 41 8B C0 48 C1 E8 06 41 "
+                "0F B6 C8 49 8B 14 C3 48 D3 EA F6 C2 01 75 0D 33 D2 49 8B C1 49 89 11 49 89 51 08 C3 43 0F B7 94 "
+                "43 84 0A 00 00 41 8B 42 30 43 0F B7 8C 43 84 00 00 00 48 0F AF C2 48 03 C8 49 8B C1 49 03 4A 20 "
+                "49 89 09 49 89 51 08 C3 0F 10 05 ?? ?? ?? ?? 49 8B C1 0F 11 01 C3",
+                nullptr },
+            { "playerId",
+                "8B 41 08 4C 8B C2 85 C0 75 06 89 02 48 8B C2 C3 8D 50 FF 48 8B 01 48 03 D2 48 8B 88 38 08 00 00 "
+                "8B 04 D1 41 89 00 49 8B C0 C3",
+                nullptr },
+            { "time",
+                "48 8B 01 44 8B 40 6C 48 8B 40 50 4D 85 C0 75 07 4C 89 02 48 8B C2 C3 48 B9 FF FF FF FF FF FF FF "
+                "7F 48 03 C8 48 83 F9 FD 77 04 49 0F AF C0 48 89 02 48 8B C2 C3",
+                nullptr },
+            { "acceptAlloc", kPatAccept, nullptr },
+            { "queueHandle",
+                "0F B7 81 B8 00 00 00 C3",
+                nullptr },
+            { "queueStorage",
+                "48 8B 81 B8 01 00 00 C3",
+                nullptr },
+            { "eventAlloc",
+                "48 83 EC 28 4C 8B D9 41 81 F8 00 01 00 00 73 64 45 8B D0 41 8B C0 41 83 E2 07 74 06 41 2B C2 83 "
+                "C0 08 8B 49 10 44 8D 51 08 44 03 D0 41 8B C2 49 3B 43 08 77 3F 49 8B 03 45 89 53 10 48 89 5C 24 "
+                "20 89 14 01 48 8D 1C 01 44 88 44 01 06 33 D2 66 44 89 4C 01 04 C6 44 01 07 00 48 8D 4B 08 45 8B "
+                "C0 E8 ?? ?? ?? ?? 48 8D 43 08 48 8B 5C 24 20 48 83 C4 28 C3 33 C0 48 83 C4 28 C3",
+                nullptr },
+            { "knowledge",
+                "48 89 5C 24 18 48 89 7C 24 20 41 56 48 83 EC 30 4C 8B F1 41 8B D9 48 8B 0A 49 8B F8 E8 ?? ?? ?? "
+                "?? 48 8B D0 48 8D 4C 24 20 44 8B CB 4C 8B C7 E8 ?? ?? ?? ?? 48 8B 18 48 85 DB 74 63",
+                nullptr },
+            { "isRemote", kPatRole, nullptr },
+            { "staticComponent",
+                "4C 8B C1 48 85 D2 74 42 48 85 C9 74 3D 44 0F B7 0A 4C 8B 51 18 41 8B C1 48 C1 E8 06 41 0F B6 C9 "
+                "49 8B 14 C2 48 D3 EA F6 C2 01 74 1E 41 8B 40 30 43 0F B7 8C 4A 84 05 00 00 48 8D 14 C1 49 8B 40 "
+                "20 48 03 C2 74 04 48 8B 00 C3 33 C0 C3",
+                nullptr },
+            { "hasComponent", kPatHas, nullptr },
+            { "listAlloc",
+                "45 0F B6 C8 48 8B C2 48 85 D2 79 32 4C 8B 41 10 48 F7 D8 41 BA 01 00 00 00 49 8B D0 4D 3B C2 49 "
+                "0F 42 D2 48 3B D0 73 08 48 03 D2 48 3B D0 72 F8 49 3B D0 77 05 41 0F B6 C2 C3 45 0F B6 C1 E9 ?? "
+                "?? ?? ??",
+                nullptr },
+            { "listCleanup",
+                "40 56 57 41 56 48 83 EC 30 4C 8B 71 10 48 8B F2 48 8B F9 49 3B D6 75 0B B0 01 48 83 C4 30 41 5E "
+                "5F 5E C3 48 89 6C 24 28 4C 89 7C 24 20 4D 85 F6 74 09 F6 41 20 01 49 8B D6 74 05 BA 20 00 00 00",
+                nullptr },
+            { "canTake",
+                "40 53 B8 10 72 00 00 E8 ?? ?? ?? ?? 48 2B E0 83 B9 08 01 00 00 00 48 8B D9 75 0B 32 C0 48 81 C4 "
+                "10 72 00 00 5B C3 48 8D 4C 24 60 48 89 BC 24 38 72 00 00 E8 ?? ?? ?? ?? 48 8D 53 18 48 8D 4C 24 "
+                "60 E8 ?? ?? ?? ?? 0F B6 83 0D 01 00 00",
+                nullptr },
+            { "actorState",
+                "4C 8B C1 0F B6 CA BA 01 00 00 00 48 D3 E2 41 F6 80 B1 01 00 00 01 49 8B 80 F8 0B 00 00 74 14 49 "
+                "8B 88 D8 0B 00 00 49 0B 80 D0 0B 00 00 48 F7 D1 48 23 C1 48 23 C2 48 3B C2 0F 94 C0 C3",
+                nullptr },
+        };
+        static_assert(sizeof(kHelperCode) / sizeof(kHelperCode[0]) == kHelperTotal, "one for every helper");
+        constexpr HelperCode kKeyHeldCode = { "keyHeld",
+                "E9 ?? ?? ?? ??",
+                "4C 8B C1 B8 01 00 00 00 0F B6 CA 48 D3 E0 49 85 40 08 74 08 49 85 00 75 03 B0 01 C3 32 C0 C3" };
+
         constexpr std::uint32_t kMagnetScan = 0x1000;  // magnet body search window
         constexpr std::uint32_t kSystemScan = 0x4000;  // system function E8 scan window
 
@@ -442,6 +525,30 @@ namespace LootPlan
             return RipTarget(image, rva + 1, rva + 5, target);
         }
 
+        bool IsKnownCode(const ImageView& image, std::uint64_t rva, const HelperCode& code)
+        {
+            MinimapImage::BytePattern pattern;
+            std::uint64_t target = 0;
+            if (!IsCallableStart(image, rva) || !MinimapImage::ParsePattern(code.entry, pattern) || !MinimapImage::MatchPatternAt(image, rva, pattern))
+                return false;
+            return code.behind == nullptr || (JmpTarget(image, rva + pattern.bytes.size() - 5, target) &&
+                MinimapImage::ParsePattern(code.behind, pattern) && MinimapImage::MatchPatternAt(image, target, pattern));
+        }
+
+        // Keeps the helper only if its code is the known one. The reason is for Fail.
+        bool CheckHelper(const ImageView& image, Plan& plan, int id, char (&reason)[96])
+        {
+            const std::uint64_t rva = plan.helpers[id];
+            if (rva != 0 && IsKnownCode(image, rva, kHelperCode[id]))
+                return true;
+            if (rva == 0)
+                std::snprintf(reason, sizeof(reason), "%s not found", kHelperCode[id].name);
+            else
+                std::snprintf(reason, sizeof(reason), "%s at 0x%llX is not the known function", kHelperCode[id].name, static_cast<unsigned long long>(rva));
+            plan.helpers[id] = 0;
+            return false;
+        }
+
         bool ReadFloatAt(const ImageView& image, std::uint64_t rva, float& value)
         {
             return image.ReadRva(rva, value);
@@ -493,6 +600,8 @@ namespace LootPlan
                 static_cast<std::int64_t>(settingsSlot) - recordSlot != static_cast<std::int64_t>(settings) || helperFlag != flag ||
                 helperInput != input)
                 return "it reads other fields than the magnet";
+            if (!IsKnownCode(image, input, kKeyHeldCode))
+                return "keyHeld (0x47F890) is not the known function";
             plan.gateHelper = target;
             plan.keyHeld = input;
             plan.offsets.playerOptions = settings;
@@ -1035,6 +1144,13 @@ namespace LootPlan
                 return;
             }
         }
+        // Every hook asks for the player first.
+        char reason[96] = {};
+        if (!CheckHelper(image, plan, kHelperPlayerId, reason))
+        {
+            Fail(plan, kFeatureEntry, "%s", reason);
+            return;
+        }
         plan.okFeatures |= kFeatureEntry;
 
         // 3. Box site, player position pointer, position scale.
@@ -1155,8 +1271,7 @@ namespace LootPlan
                     passOk = false;
                 }
                 std::uint64_t allocFn = 0, hashGlobal = 0, query = 0;
-                if (RipTarget(image, rva + kListAllocLea + 3, rva + kListAllocLea + 7, allocFn) &&
-                    IsCallableStart(image, allocFn))
+                if (RipTarget(image, rva + kListAllocLea + 3, rva + kListAllocLea + 7, allocFn))
                     plan.helpers[kHelperListAllocFn] = allocFn;
                 if (RipTarget(image, rva + kListHashMov + 2, rva + kListHashMov + 6, hashGlobal))
                     plan.pickupHashGlobal = hashGlobal;
@@ -1173,9 +1288,9 @@ namespace LootPlan
                 }
                 else
                     plan.helpers[kHelperQuery] = query;
-                if (plan.helpers[kHelperListAllocFn] == 0)
+                if (!CheckHelper(image, plan, kHelperListAllocFn, reason))
                 {
-                    Fail(plan, kFeaturePass, "%s", "result list allocator function not resolved");
+                    Fail(plan, kFeaturePass, "%s", reason);
                     passOk = false;
                 }
             }
@@ -1331,6 +1446,11 @@ namespace LootPlan
                 plan.sites[kSiteHookN].functionRoot = MinimapImage::FunctionRootRva(image, site);
                 if (CallTarget(image, rva + kNearCanTakeCall, target))
                     plan.helpers[kHelperCanTake] = target;
+                if (!CheckHelper(image, plan, kHelperCanTake, reason))
+                {
+                    Fail(plan, kFeatureLoose, "%s", reason);
+                    looseOk = false;
+                }
                 JccTarget(image, rva + kNearSkipJe, 0x84, skipN);
                 const std::uint8_t* take = image.At(site + kHookNLength, 7);
                 std::uint32_t takeDisp = 0;
@@ -1399,11 +1519,11 @@ namespace LootPlan
                     Fail(plan, kFeaturePass, "%s", "list release uses a different list than the query");
                     passOk = false;
                 }
-                if (CallTarget(image, rva + kCleanupCall, target) && IsCallableStart(image, target))
+                if (CallTarget(image, rva + kCleanupCall, target))
                     plan.helpers[kHelperListCleanup] = target;
-                else
+                if (!CheckHelper(image, plan, kHelperListCleanup, reason))
                 {
-                    Fail(plan, kFeaturePass, "%s", "list release function not resolved");
+                    Fail(plan, kFeaturePass, "%s", reason);
                     passOk = false;
                 }
             }
@@ -1527,22 +1647,22 @@ namespace LootPlan
             }
         }
 
-        // 14. Every helper is a primary function start.
+        // 14. Every helper is a primary function start with the known code. The pass needs all of
+        // them, the loose items only those that read an entity.
         for (int i = 0; i < kHelperCount; ++i)
         {
-            if (IsCallableStart(image, plan.helpers[i]))
+            if (CheckHelper(image, plan, i, reason))
+            {
                 ++plan.helpersResolved;
-            else
-                plan.helpers[i] = 0;
-        }
-        if (plan.helpersResolved != kHelperCount)
-        {
-            char detail[32];
-            std::snprintf(detail, sizeof(detail), "%d/%d", plan.helpersResolved, static_cast<int>(kHelperCount));
-            Fail(plan, kFeaturePass, "helpers resolved %s", detail);
+                continue;
+            }
+            Fail(plan, kFeaturePass, "%s", reason);
             passOk = false;
-            if (plan.helpers[kHelperGetComponent] == 0 || plan.helpers[kHelperLookup] == 0 || plan.helpers[kHelperHas] == 0)
+            if (i == kHelperGetComponent || i == kHelperLookup || i == kHelperStatic || i == kHelperHas)
+            {
+                Fail(plan, kFeatureLoose, "%s", reason);
                 looseOk = false;
+            }
         }
 
         // 14b. World identity in the job frame: tick and simulation, from the bodies of two helpers
@@ -1691,6 +1811,8 @@ namespace LootPlan
                 inventorySlot == setupSlot + 8;
             const FieldCheck setupFields[] = { { "isInitialized", kSetupInitialized } };
 
+            plan.helpers[kHelperActorState] = actorState;
+            const bool actorStateOk = CheckHelper(image, plan, kHelperActorState, reason);
             const char* problem = nullptr;
             if (!anchored || inventory == 0 || setup == 0 || codeSetup != setup || codeInventory != inventory || o.inventory != inventory)
                 problem = "Inventory/InventorySetup: the code at 0x2F4B4B and the slot names disagree";
@@ -1704,17 +1826,21 @@ namespace LootPlan
                 problem = "InventorySetup has another layout";
             else if (actorState == 0)
                 problem = "the random roll (0x40F651) tests another actor state than Dead";
+            else if (!actorStateOk)
+                problem = reason;
             else if (!offerOk)
                 problem = "InteractionOfferRuntime has another layout";
             if (problem == nullptr)
             {
                 o.inventorySetup = setup;
                 o.actor = actor;
-                plan.helpers[kHelperActorState] = actorState;
                 plan.okFeatures |= kFeatureBody;
             }
             else
+            {
+                plan.helpers[kHelperActorState] = 0;
                 Fail(plan, kFeatureBody, "%s", problem);
+            }
 
             plan.sceneIds = CheckSceneIds(image, textStart, static_cast<std::size_t>(textSize));
             if (!lockKnown)
