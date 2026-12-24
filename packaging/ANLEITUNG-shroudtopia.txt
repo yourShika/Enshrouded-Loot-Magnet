@@ -11,7 +11,8 @@ Mitspieler brauchen nichts zu installieren.
 Du brauchst
 - Windows 10 oder 11 und die Steam-Version von Enshrouded.
 - Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
-- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version. Meist schon
+  vorhanden.
 Enshrouded Minimap Plus ist nicht mehr nötig. Benutzt du sie, nimm Version 2.0.0:
 Die Version 1.x hat noch ein eigenes F9-Menü.
 
@@ -20,10 +21,12 @@ Installieren
 2. AutolootCoop entfernen, falls du es benutzt: AutolootCoop.dll im Ordner plugins und
    die Dateien AutolootCoop*. Die Datei powrprof.dll nur, wenn sie von AutolootCoop
    stammt. Verschiebe sie in einen Sicherungsordner.
-3. Diese Zip-Datei in den Spielordner entpacken (Steam: Rechtsklick auf Enshrouded,
+3. Hast du schon eine ältere Version? Kopiere den Ordner mods\loot_mod in einen
+   Sicherungsordner.
+4. Diese Zip-Datei in den Spielordner entpacken (Steam: Rechtsklick auf Enshrouded,
    Verwalten, Lokale Dateien durchsuchen). Vorhandene Dateien ersetzen. Deine
    Einstellungen in mods\loot_mod bleiben erhalten.
-4. Das Spiel starten.
+5. Das Spiel starten.
 
 Benutzen
 F9 öffnet und schließt das Menü. Pfeiltasten wählen, Leertaste schaltet um, Tab
@@ -52,9 +55,13 @@ Gut zu wissen
 - Auf fremden Servern wirkt der Mod nicht.
 
 Entfernen
-Den Ordner mods\loot_mod löschen. Spieldateien werden nie verändert.
+Den Ordner mods\loot_mod löschen. Spieldateien werden nie verändert. In dem Ordner
+liegen auch deine Einstellungen und die Ausschlussliste. Willst du sie behalten,
+kopiere sie vorher.
 
 Zurück zu 1.0.0
+Die Zip von 1.0.0 von der Projektseite (Releases) in den Spielordner entpacken und
+vorhandene Dateien ersetzen. Kopiere vorher den Ordner mods\loot_mod.
 Die alte Version liest dieselbe loot_settings.json. Die neuen Einstellungen löscht sie
 beim nächsten Speichern, und eine Ausschlussliste kennt sie nicht. Sie braucht wieder
 Enshrouded Minimap Plus 1.0.0.

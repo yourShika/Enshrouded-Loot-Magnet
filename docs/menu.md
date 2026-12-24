@@ -1,6 +1,6 @@
 # Das Menü des Loot-Mods
 
-Stand: Version 2.0.0, in Arbeit. Das Menü ist gebaut und ohne Spiel getestet.
+Stand: Version 2.0.0. Das Menü ist gebaut und ohne Spiel getestet.
 **Der Test im laufenden Spiel steht noch aus.**
 
 Seit Version 2.0.0 zeichnet der Loot-Mod sein Menü selbst. Enshrouded Minimap Plus wird

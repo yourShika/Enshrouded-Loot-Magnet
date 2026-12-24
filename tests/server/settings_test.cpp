@@ -8,6 +8,7 @@
 #include "server/server_policy.h"
 #include "server/settings_file.h"
 
+#include <algorithm>
 #include <cstring>
 #include <thread>
 
@@ -213,6 +214,24 @@ namespace
     }
 
     // The files of the contract: the good one is accepted, of the bad ones never the bad part.
+    // The example files for administrators without the launcher: the reader must take them as they are.
+    void TestGuides()
+    {
+        for (const wchar_t* path : { L"packaging\\server\\ANLEITUNG.txt", L"docs\\server.md" })
+        {
+            std::string text = ReadAll(path);
+            text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+            const std::size_t from = text.find("\n{\n"), to = text.find("\n}\n", from);
+            CHECK(from != std::string::npos && to != std::string::npos, "%ls has an example", path);
+            if (from == std::string::npos || to == std::string::npos)
+                continue;
+            const Parsed p = Parse(text.substr(from + 1, to - from + 1));
+            CHECK(p.ok && p.report.error.empty() && p.report.notes.empty() && p.report.entries == 1 && p.rules.enabled && !p.rules.observeOnly,
+                "%ls: accepted without a note (%s)", path, p.report.error.c_str());
+            CHECK(p.a() != nullptr && p.a()->rows == (LootCore::kGround | LootCore::kEnemyCorpses) && p.a()->radius[2] == 6.0f, "%ls: the player is on", path);
+        }
+    }
+
     void TestExamples(const std::wstring& folder)
     {
         const Parsed good = Parse(ReadAll(folder + L"\\loot_server_settings.json"));
@@ -627,6 +646,7 @@ int wmain(int argc, wchar_t** argv)
     g_folder = argv[1];
     TestJson();
     TestRules();
+    TestGuides();
     if (argc > 2)
         TestExamples(argv[2]);
     else

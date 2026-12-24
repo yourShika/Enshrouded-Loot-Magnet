@@ -1,7 +1,8 @@
 # Third-party notices
 
 Enshrouded Loot Magnet (`loot_mod.dll`, `loot_layer.dll`, `loot_server.dll`) is MIT licensed,
-Copyright (c) 2026 yourShika (see `LICENSE`). It contains or is based on the following
+Copyright (c) 2026 yourShika (see the licence file: `LICENSE`, in the packages `LICENSE.txt`
+or `Enshrouded-Loot-Magnet-LICENSE.txt`). It contains or is based on the following
 third-party work.
 
 ## AutolootCoop 1.6.0 and Auto Loot Plus

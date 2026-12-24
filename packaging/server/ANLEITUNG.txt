@@ -26,9 +26,46 @@ Nach der Installation ist niemand freigegeben.
    kommen auf seine eigene Ausschlussliste.
 Die Änderung wirkt ohne Neustart nach etwa zwei Sekunden.
 
-Ohne Launcher: Die Freigaben stehen in
-esl\config\<Profil>\loot_mod_server\loot_server_settings.json. Ob der Server die Datei
-angenommen hat, steht in esl\logs\esl-server.log.
+Spieler freigeben ohne Launcher
+Die Freigaben stehen in
+esl\config\<Profil>\loot_mod_server\loot_server_settings.json. Nach der Installation
+gibt es die Datei noch nicht. Lege sie mit einem Texteditor an:
+
+{
+  "schema": 1,
+  "revision": 1,
+  "enabled": true,
+  "observe_only": false,
+  "limits": {
+    "categories": ["ground_pickables", "enemy_corpses", "world_chests"],
+    "max_radius_m": 8.0,
+    "events_per_player_pass": 2,
+    "events_per_tick": 4
+  },
+  "players": {
+    "0x0123456789abcdef": {
+      "enabled": true,
+      "categories": ["ground_pickables", "enemy_corpses"],
+      "consent": { "confirmed_by_player": true, "at": "2026-12-24T12:00:00Z" }
+    }
+  }
+}
+
+- Setze statt 0x0123456789abcdef den Schlüssel des Spielers ein. Du findest ihn bei
+  "key" in esl\data\loot_mod_server\seen_players.json, sobald der Spieler einmal
+  verbunden war. Bei "last" steht, wann er zuletzt da war (Weltzeit).
+- Mehrere Spieler trennst du mit einem Komma nach der schließenden Klammer.
+- "categories": lose Gegenstände und Pflanzen (ground_pickables), Leichen von Gegnern
+  (enemy_corpses), Truhen (world_chests). Unter "limits" steht, was höchstens erlaubt ist.
+- "consent": Er hat zugestimmt, und wann. Ohne das bleibt er aus.
+- Ob der Server die Datei angenommen hat, steht nach etwa zwei Sekunden in
+  esl\logs\esl-server.log: "accepted" oder "NOT accepted" mit der Stelle.
+Alle Angaben: https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/server.md
+
+Ist die Datei beschädigt?
+Ein laufender Server nutzt so lange die letzten gültigen Freigaben, nach einem Neustart
+ist niemand freigegeben. Berichtige die Datei oder lösche sie. Ohne die Datei ist nach
+etwa zwei Sekunden niemand mehr freigegeben.
 
 Gut zu wissen
 - Eine Freigabe gilt für die Welt dieses Profils. Für eine andere Welt nimm ein

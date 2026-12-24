@@ -61,7 +61,7 @@ The menu text is German only.
 - One of the two loaders:
   - the **Enshrouded Modloader** (0.9.0 or later) with its launcher, or
   - **[Shroudtopia](https://github.com/s0t7x/shroudtopia/releases)** 0.1.1.
-- **Microsoft Visual C++ 2015-2022 Redistributable (x64)**. Most PCs with Steam games have it.
+- **Microsoft Visual C++ 2015-2022 Redistributable (x64)**, current version. Most PCs with Steam games have it.
 - **AutolootCoop removed.** Both mods patch the same game code. While AutolootCoop is loaded, Loot
   Magnet stays off.
 - **Enshrouded Minimap Plus** is optional. If you use it, take version 2.0.0: 1.x still has a loot menu
@@ -131,7 +131,7 @@ Values out of range are clamped, with one log line. Keys the mod doesn't know ar
 | `chest_radius_m` | `4.0` | 2 - 8 | Radius of row 4 |
 | `extra_corpse_delay_s` | `0.0` | 0 - 5 | Extra wait for enemies that die in front of you. Never for corpses that already lie there |
 | `filter_game_pickup` | `true` | | The exclusion list also stops the game's own automatic pickup |
-| `protect_partial_stacks` | `true` | | Leave a stack that does not fit completely, also with every switch off. Loose items then come one after the other |
+| `protect_partial_stacks` | `true` | | Leave a stack that does not fit completely, also with every switch off. Loose items then come one after the other. What can still go wrong: [design notes](docs/loot-menu.md), 9.19 |
 | `hide_hold_e_prompt` | `true` | | Hide the "hold E" prompt while row 1 is on and the exclusion list is empty |
 | `fast_second_phase` | `false` | | Trial: empty a corpse as soon as its loot is proven to be rolled, not after 0.5 s |
 | `shelf_rays` | `false` | | Trial: more tries to see items on shelves and behind edges |
@@ -213,7 +213,8 @@ the others off. A build that passes has still not been tested. **After every gam
 ## Building from source
 
 Visual Studio 2022 with *Desktop development with C++* (MSVC v143, Windows 10/11 SDK). Optional:
-Python 3 (checks the generated tables), node 22.15 or later (tests of the menu side).
+Python 3 (checks the generated tables), node 22.15 or later (test of the item names). Without them
+these checks are left out, and the end of the output says so.
 
 ```powershell
 git clone https://github.com/yourShika/Enshrouded-Loot-Magnet.git
