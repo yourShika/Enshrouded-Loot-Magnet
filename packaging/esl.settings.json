@@ -178,7 +178,7 @@
         "de": "Keine angebrochenen Stapel aufheben"
       },
       "help": {
-        "de": "Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen. Aus: Das Spiel nimmt, was passt, und der Rest kann verloren gehen."
+        "de": "Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, solange der Mod sammelt. Bei offenem Menü, mit gedrücktem E und wenn alle Schalter aus sind, gelten die Regeln des Spiels. Aus: Das Spiel nimmt, was passt, und der Rest kann verloren gehen."
       },
       "default": true,
       "live": true,

@@ -141,7 +141,7 @@ setting only ever *raises* a vanilla range, never lowers it.
 **First run.** If the file is missing, the defaults above are written once.
 
 **Parsing.** A tiny tolerant parser reads flat key/value pairs (bool, number). An
-unknown key is ignored. A malformed file keeps the last good values, logs once, and
+unknown key is ignored, whatever its value is. A malformed file keeps (at the start: the defaults) the last good values, logs once, and
 is not overwritten until the player changes something in the menu.
 
 **Writing.** The file is written only on a change. Writes are debounced by 500 ms and
@@ -389,9 +389,9 @@ the read. The position is the same raw int64 fixed-point value that
 8. **Fail closed.** A check failing for one feature disables only the rows that need
    it (reason 2) and logs one line naming the check, the RVA found and the expected
    bytes. The game keeps running. This also holds at runtime: an access fault in the
-   loose-item classifier (hook A) clears `g_looseInstalled`, so the wrapper stops
-   extending at once (box back to 7 m, stubs pass-through, the prompt restored). Row 1
-   then keeps only its plant part and row 2 is locked.
+   loose-item classifier (hook A) ends the extension at once (box back to 7 m, the prompt
+   restored). Row 1 then keeps only its plant part and row 2 is locked. The exclusion
+   list and the whole-stack rule go on (9.19).
 9. **Unload / Deactivate.** Sets every effective flag to 0, which makes the stubs
    pass-through, and restores the prompt byte. It never removes jumps while game
    threads may be inside a stub. Unload waits up to 5 s for the worker; if it has not
@@ -1702,7 +1702,8 @@ then the reason in brackets.
   `mode=<mode> (deactivated)`, every row is unavailable, and the heartbeat stops, so the
   menu shows "Beute-Mod nicht geladen" on every row.
 - **Settings:** `[Loot] settings: corpse_radius_m 40 clamped to 12`, and
-  `[Loot] settings: loot_settings.json malformed - keeping last values`.
+  `[Loot] settings: loot_settings.json malformed - keeping last values`
+  (at the start: `- defaults in use until it is repaired`).
 - **Minimap side**, once:
   `[Minimap] loot menu | input=subclass key=F9 | labels=Palatino Linotype 1440p 19 ms | renderer=ok | shared=ok`.
   Failures, once each: `input=fallback (no window)`, `renderer=failed (...)`,
@@ -2153,7 +2154,7 @@ Menu (Minimap Plus):
 Superseded by 9.10: everything about the bypass, `kFlagNoBypass` and
 `kCorpseBypassAllowed`. None of them exists any more.
 
-- **Loose fault closes the loose part.** A classifier fault clears `g_looseInstalled`
+- **Loose fault closes the loose part.** A classifier fault ends the extension
   (2.0 item 8). The "Hold E" prompt follows row 1 only (2.1.5).
 - **Corpses.** No accept and no bypass while another player owns the offer. No bypass
   for `LootPickup_*` corpse templates and `DestroyOnLoot` query results. The 27
@@ -3864,7 +3865,10 @@ Everything in 6.4 is still open, now on 27093864.
 - **Two calls at once** were never seen. If it happens, nothing is extended any more.
 - **Interact key.** The magnet's second argument is not used for it, because the game's option
   sets it without a key. The mod asks for action 8, as the game does. While the key is held,
-  loose items are the game's own work. If the key can't be read, it counts as held.
+  loose items are the game's own work. If the key can't be read, it counts as held. Then the list can't
+  hold for the game's own pickup: the log says so, and rows 1 and 2 show an error in the menu.
+- **Switched off** by the loader: the policy itself reads the loader's flag (`LootIdentity::g_active`), so
+  no round of the worker can delay or undo it.
 - **Settings.** The file keeps the keys of 1.0.0, so 1.0.0 can still read it (it reads at most
   8 KB). A save changes only our keys. A damaged file is kept once as `.bad`.
 
@@ -3879,7 +3883,7 @@ Not tried in the game yet.
   counter there are only area passes.
 - `Step` accepts a body that was ready in 3 different game ticks. `extra_corpse_delay_s` counts only for
   a body that was seen before it was ready, from its first ready look on. Leaving and coming back
-  restarts the 3 looks, never the wait.
+  restarts the 3 looks, never the wait. The same goes for rights that are missing for a moment.
 - The loot event follows 500 ms after the accept. With `fast_second_phase` it follows as soon as the
   `RandomLootLock` proves the roll. The setting stays off until the time between the accept and the roll
   is known from the game: `roll=` in the attempt line.
@@ -3905,7 +3909,8 @@ Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
   (`filter_game_pickup`), also with a menu open and with all rows off.
 - Corpses and chests: before the accept, and again right before the loot event over all 8 slots. With a
   list, a body also needs the proof of the roll. What is left because of the list stays left for the
-  session, also if the list changes.
+  session, also if the list changes. If the list gets its first item during a pass, a loot event without
+  the proof waits.
 - Plants have no slots. `kPlantItems` says what each of 247 wild plants can give: the items of its
   `DefaultInventory` resource (type 0x3EB1BC48) and of its `RuntimePickupItem`. The two bones pickups have
   another source and are not in it.
@@ -3913,7 +3918,8 @@ Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
 **Partial stacks.** The game's `canTake` accepts a stack when a part of it fits, takes the part and removes
 the item. A stub behind the check (at 0x2C5341) refuses that for players with rules
 (`protect_partial_stacks`). One item is taken per call and player, the next one after it has arrived,
-because the bag does not count items that are still flying.
+because the bag does not count items that are still flying. The rule needs a call that may collect
+(`kCollect`). With a menu open or every row off only the list applies, and the game takes a part.
 
 **Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
 `shelf_rays` tries 0.05/0.05 and 0.6/0.1 m for an item that is only blocked by sight, at most 6 tries

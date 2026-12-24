@@ -33,7 +33,10 @@ Gut zu wissen
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an.
 - Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie
   gewohnt, auch Ausgeschlossenes.
-- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen.
+- Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, solange der Mod
+  sammelt. Ist ein Menü oder die Karte offen, sind alle Schalter aus oder hältst du E,
+  nimmt das Spiel, was passt, und der Rest kann verloren gehen. Dasselbe gilt immer für
+  Dinge, die das Spiel selbst zu dir fliegen lässt.
 - Hältst du E gedrückt, gelten für lose Gegenstände nur die Regeln des Spiels.
 - Auf fremden Servern wirkt der Mod nicht.
 
