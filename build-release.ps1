@@ -193,6 +193,7 @@ else {
         $notRun += "src\loot\loot_tables.h against its generator (Python not found)"
     }
 
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $notRun += "tests\ui-tests.ps1: catalog (node not found)" }
     $env:LOOT_TEST_RELEASE_DLLS = "1" # test the DLLs from step 2, do not build them again
     foreach ($script in Get-ChildItem -LiteralPath (Join-Path $root "tests") -Filter "*-tests.ps1" -File | Sort-Object Name) {
         $options = @()

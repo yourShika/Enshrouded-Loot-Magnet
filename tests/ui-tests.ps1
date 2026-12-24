@@ -7,7 +7,8 @@
   Needs Visual Studio 2022 (v143). No game, no GPU, no Vulkan driver: a fake vulkan-1.dll with a
   counting device is built next to the tests. No window is ever shown; one hidden window takes the
   key messages. Everything goes to build\tests-ui. Exit code 0 = everything passed.
-  The catalog step needs node 22.15 or later, which makes the zstd samples and the reference.
+  The catalog step needs node 22.15 or later, which makes the zstd samples and the reference. Without
+  node it is skipped.
 
 .PARAMETER Only         Names of the steps to run: config, exclusions, catalog, menu, overlay,
                          mod, chain, layer, gpu, scan.
@@ -78,7 +79,10 @@ if (Test-Wanted "exclusions") {
     Invoke-Compile "exclusion_test.exe" (@("tests\ui\exclusion_test.cpp") + $config)
     if (-not $BuildOnly) { Invoke-Checked "exclusion_test" "$out\exclusion_test.exe" @("$out\exclusions", "$root\tests\ui\exclusion_writer.ps1") }
 }
-if (Test-Wanted "catalog") {
+if ((Test-Wanted "catalog") -and -not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Write-Host "== catalog skipped: node not found. This run is not enough for a release"
+}
+elseif (Test-Wanted "catalog") {
     Invoke-Compile "catalog_test.exe" (@("tests\ui\catalog_test.cpp") + $config + $catalog)
     if (-not $BuildOnly) {
         $samples = "$out\catalog"
