@@ -193,6 +193,7 @@ else {
         $notRun += "src\loot\loot_tables.h against its generator (Python not found)"
     }
 
+    $env:LOOT_TEST_RELEASE_DLLS = "1" # test the DLLs from step 2, do not build them again
     foreach ($script in Get-ChildItem -LiteralPath (Join-Path $root "tests") -Filter "*-tests.ps1" -File | Sort-Object Name) {
         $options = @()
         $parameters = (Get-Command $script.FullName).Parameters
@@ -203,11 +204,12 @@ else {
         }
         Invoke-Checked "tests\$($script.Name)" { powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName @options }
     }
+    $env:LOOT_TEST_RELEASE_DLLS = $null
     if (-not $dlls["loot_server"]) { $notRun += "the server part (this tree has none)" }
     $notRun += "by hand: tests\ui\two_layers_gpu.cpp (needs a graphics card), tests\ui-tests.ps1 -GameDir (the game's real item data)"
 }
 
-# The tests build some DLLs again at the same place. What was checked above must be what is packed.
+# What was checked and tested above must be what is packed.
 foreach ($name in $dlls.Keys) {
     if ((Get-FileHash -LiteralPath $dlls[$name]).Hash -ne $built[$name]) { throw "the tests changed $($dlls[$name])" }
 }
