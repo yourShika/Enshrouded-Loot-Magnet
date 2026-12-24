@@ -13,3 +13,6 @@
 *.png binary
 *.dll binary
 *.zip binary
+
+# frozen SDK copy, compared by hash
+sdk/** -text
