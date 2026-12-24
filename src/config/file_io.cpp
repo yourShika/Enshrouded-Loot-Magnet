@@ -9,8 +9,6 @@ namespace LootConfig
 {
     namespace
     {
-        constexpr DWORD kMaxFileBytes = 1u << 20;
-
         struct Handle
         {
             HANDLE value;
@@ -31,7 +29,7 @@ namespace LootConfig
         }
     }
 
-    ReadResult ReadFileBytes(const std::wstring& path, std::string& bytes)
+    ReadResult ReadFileBytes(const std::wstring& path, std::string& bytes, std::size_t maxBytes)
     {
         const Handle file{ CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
@@ -41,7 +39,7 @@ namespace LootConfig
             return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ReadResult::Missing : ReadResult::Failed;
         }
         LARGE_INTEGER size{};
-        if (!GetFileSizeEx(file.value, &size) || size.QuadPart > kMaxFileBytes)
+        if (!GetFileSizeEx(file.value, &size) || static_cast<std::uint64_t>(size.QuadPart) > maxBytes)
             return ReadResult::Failed;
         bytes.resize(static_cast<std::size_t>(size.QuadPart));
         DWORD read = 0;
@@ -54,9 +52,16 @@ namespace LootConfig
     bool WriteFileAtomic(const std::wstring& path, const std::string& bytes)
     {
         const std::wstring temporary = path + L".tmp";
-        if (WriteAndFlush(temporary, bytes) &&
-            MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            return true;
+        bool again = WriteAndFlush(temporary, bytes);
+        for (int attempt = 0; again && attempt < 10; ++attempt)
+        {
+            if (attempt != 0)
+                Sleep(5);
+            if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                return true;
+            const DWORD error = GetLastError();
+            again = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION;
+        }
         DeleteFileW(temporary.c_str());
         return false;
     }
@@ -68,5 +73,29 @@ namespace LootConfig
             return 0;
         const std::uint64_t time = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
         return time * 31 + data.nFileSizeLow + 1;
+    }
+
+    FileLock::FileLock(const std::wstring& path, std::uint32_t waitMs)
+    {
+        const std::wstring name = path + L".lock";
+        const std::uint32_t start = GetTickCount();
+        for (;;)
+        {
+            const HANDLE handle = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (handle != INVALID_HANDLE_VALUE)
+            {
+                m_handle = handle;
+                return;
+            }
+            if (GetTickCount() - start >= waitMs)
+                return;
+            Sleep(1);
+        }
+    }
+
+    FileLock::~FileLock()
+    {
+        if (m_handle != nullptr)
+            CloseHandle(m_handle);
     }
 }

@@ -13,7 +13,6 @@ namespace LootConfig
 {
     namespace
     {
-        constexpr std::size_t kMaxBytes = 1u << 20;
         constexpr int kMaxDepth = 64;
 
         bool IsDigit(char c) { return c >= '0' && c <= '9'; }
@@ -362,9 +361,9 @@ namespace LootConfig
         return true;
     }
 
-    bool ParseJson(const std::string& bytes, Json& out)
+    bool ParseJson(const std::string& bytes, Json& out, std::size_t maxBytes)
     {
-        if (bytes.empty() || bytes.size() > kMaxBytes ||
+        if (bytes.empty() || bytes.size() > maxBytes ||
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0) == 0)
             return false;
         const std::size_t bom = bytes.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
