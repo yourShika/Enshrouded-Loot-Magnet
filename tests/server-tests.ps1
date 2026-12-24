@@ -59,7 +59,7 @@ function Invoke-Checked([string]$what, [string]$exe, [string[]]$arguments) {
 function Invoke-Compile([string]$target, [string[]]$sources) {
     $objects = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($target) + "-obj")
     New-Item -ItemType Directory -Force $objects | Out-Null
-    $arguments = @("/nologo", "/O2", "/EHa", "/sdl", "/MT", "/W4", "/WX", "/permissive-", "/utf-8", "/std:c++17", "/DNDEBUG", "/I", ".", "/I", "src", "/Fo$objects\", "/Fe$out\$target") +
+    $arguments = @("/nologo", "/O2", "/EHa", "/sdl", "/MT", "/W4", "/WX", "/permissive-", "/utf-8", "/std:c++17", "/DNDEBUG", "/I", ".", "/I", "src", "/Fo$objects\\", "/Fe$out\$target") +
         $sources + @("/link", "/INCREMENTAL:NO", "/OPT:REF")
     Invoke-Checked "cl $target" "cl.exe" $arguments
 }
