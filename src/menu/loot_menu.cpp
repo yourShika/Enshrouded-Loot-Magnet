@@ -20,7 +20,7 @@ namespace LootMenu
     {
         m_open = true;
         m_page = Page::Switches;
-        m_search.clear();
+        m_exclusions.Enter();
         // Knobs start where they are: no slide on opening.
         for (int r = 0; r < kRowCount; ++r)
         {
@@ -54,7 +54,7 @@ namespace LootMenu
         }
         if (m_page == Page::Exclusions)
         {
-            EditSearch(vk);
+            m_exclusions.HandleKey(vk, now);
             return;
         }
         switch (vk)
@@ -71,17 +71,6 @@ namespace LootMenu
         default:
             break;
         }
-    }
-
-    void MenuCore::EditSearch(std::uint32_t vk)
-    {
-        if (vk == VK_BACK)
-        {
-            if (!m_search.empty())
-                m_search.pop_back();
-        }
-        else if (GameInput::IsTextKey(vk) && m_search.size() < kMaxSearchChars && !(vk == VK_SPACE && m_search.empty()))
-            m_search.push_back(static_cast<char>(vk >= 'A' && vk <= 'Z' ? vk - 'A' + 'a' : vk));   // VK_SPACE and digits are their characters
     }
 
     void MenuCore::Tick(std::uint32_t now)
@@ -120,6 +109,7 @@ namespace LootMenu
             s.available = state.availableMask;
             s.reasons = state.reasons;
             s.mode = state.mode;
+            s.skipped = state.skippedSources;
             if (state.stateSeq == seq)
                 break;
         }
@@ -209,18 +199,21 @@ namespace LootMenu
 
     namespace
     {
-        // Panel geometry in 1080p units.
-        constexpr float kPanelW = 560.0f, kPanelH = 330.0f;
+        // Panel geometry in 1080p units. The footer hangs on the lower edge.
+        constexpr float kPanelW = 560.0f, kSwitchesH = 330.0f, kExclusionsH = 488.0f;
+        float PanelHeight(Page page) { return page == Page::Exclusions ? kExclusionsH : kSwitchesH; }
         constexpr float kRadius = 10.0f, kBorder = 2.0f, kShadow = 8.0f;
         constexpr float kMargin = 32.0f;
         constexpr float kTextLeft = 22.0f;
         constexpr float kTitleY = 29.0f, kTitleRuleY = 54.0f, kModeY = 67.0f;
         constexpr float kRowsTop = 80.0f, kRowH = 52.0f;
-        constexpr float kFooterRuleY = 292.0f, kFooterY = 310.0f;
+        constexpr float kFooterRuleUp = 38.0f, kFooterUp = 20.0f;
         constexpr float kPillHalfW = 22.0f, kPillHalfH = 11.0f, kPillRight = 20.0f;
         constexpr float kRowTextLeft = 26.0f;
         constexpr float kTabsY = 30.0f;
-        constexpr float kSearchY = 106.0f, kSearchHalfH = 17.0f, kSearchHintY = 142.0f;
+        constexpr float kSearchY = 100.0f, kSearchHalfH = 15.0f, kStatusY = 132.0f;
+        constexpr float kListTop = 146.0f, kListRowH = 25.0f, kInfoTop = 412.0f, kInfoLineH = 20.0f;
+        constexpr float kListLeft = 30.0f, kListRight = kPanelW - 34.0f;
         constexpr float kLockedAlpha = 0.45f;
 
         struct Rgb { float r, g, b; };
@@ -350,27 +343,55 @@ namespace LootMenu
                 ++m_out.textSprites;
             }
 
-            // Search text, one strip per character. Returns the x behind the last one.
-            float Typed(const std::string& text, float x, float cy, Rgb color)
+            // Free text, one strip per character. Text that does not end before `right` is cut off with an
+            // ellipsis. Returns the x behind the last character.
+            float Free(const std::wstring& text, float x, float right, float cy, Rgb color, float alpha = 1.0f)
             {
-                for (const char ch : text)
+                const float ellipsis = Advance(kEllipsis);
+                const bool cut = x + TextWidth(text) > right;
+                for (const wchar_t ch : text)
                 {
-                    if (ch == ' ')
-                    {
-                        x += S(6.0f);
-                        continue;
-                    }
-                    const std::uint16_t id = static_cast<std::uint16_t>(ch >= 'a' ? MenuLabels::kGlyphA + (ch - 'a') : MenuLabels::kGlyph0 + (ch - '0'));
-                    if (!HasLabel(id))
-                        continue;
-                    const MenuLabels::LabelRect& r = m_labels->rects[id];
-                    Text(id, x + (r.inkLeft - static_cast<float>(MenuLabels::kStripPadX)) * m_k, cy, kLeft, color, 1.0f);
-                    x += r.advance * m_k;
+                    if (cut && x + Advance(ch) + ellipsis > right)
+                        return Glyph(kEllipsis, x, cy, color, alpha);
+                    x = Glyph(ch, x, cy, color, alpha);
                 }
                 return x;
             }
 
+            float TextWidth(const std::wstring& text) const
+            {
+                float width = 0.0f;
+                for (const wchar_t ch : text)
+                    width += Advance(ch);
+                return width;
+            }
+
         private:
+            static constexpr wchar_t kEllipsis = 0x2026;
+
+            // What the atlas does not hold becomes a question mark.
+            static std::uint16_t LabelOf(wchar_t ch)
+            {
+                const std::uint16_t id = MenuLabels::GlyphLabel(ch);
+                return id != MenuLabels::kNoLabel ? id : MenuLabels::GlyphLabel(L'?');
+            }
+
+            float Advance(wchar_t ch) const
+            {
+                if (ch <= L' ')
+                    return S(4.0f);
+                const std::uint16_t id = LabelOf(ch);
+                return HasLabel(id) ? m_labels->rects[id].advance * m_k : 0.0f;
+            }
+
+            float Glyph(wchar_t ch, float x, float cy, Rgb color, float alpha)
+            {
+                const std::uint16_t id = LabelOf(ch);
+                if (ch > L' ' && HasLabel(id))
+                    Text(id, x + (m_labels->rects[id].inkLeft - static_cast<float>(MenuLabels::kStripPadX)) * m_k, cy, kLeft, color, alpha);
+                return x + Advance(ch);
+            }
+
             MenuFrame& m_out;
             const MenuLabels::LabelSet* m_labels;
             float m_s, m_x0, m_y0, m_k = 1.0f;
@@ -378,16 +399,16 @@ namespace LootMenu
         };
     }
 
-    void PanelPlacement(const MenuViewport& vp, float& scale, float& x0, float& y0, float& x1, float& y1)
+    void PanelPlacement(const MenuViewport& vp, Page page, float& scale, float& x0, float& y0, float& x1, float& y1)
     {
-        const float width = static_cast<float>(vp.width), height = static_cast<float>(vp.height);
+        const float width = static_cast<float>(vp.width), height = static_cast<float>(vp.height), panelH = PanelHeight(page);
         float s = MenuLabels::ScaleForHeight(vp.height);
         const float fitW = width / (kPanelW + 2.0f * kMargin);   // very narrow windows
-        const float fitH = height / (kPanelH + 2.0f * kMargin);
+        const float fitH = height / (panelH + 2.0f * kMargin);
         s = (std::min)(s, (std::min)(fitW, fitH));
         if (s <= 0.0f)
             s = 0.1f;
-        const float pw = Round(kPanelW * s), ph = Round(kPanelH * s), m = kMargin * s;
+        const float pw = Round(kPanelW * s), ph = Round(panelH * s), m = kMargin * s;
         using LootConfig::MenuPosition;
         const float x = vp.position == MenuPosition::Center ? (width - pw) * 0.5f : vp.position == MenuPosition::RightCenter ? width - m - pw : m;
         const float y = vp.position == MenuPosition::LeftTop ? m : vp.position == MenuPosition::LeftBottom ? height - m - ph : (height - ph) * 0.5f;
@@ -426,17 +447,62 @@ namespace LootMenu
             }
         }
 
-        void BuildExclusions(FrameBuilder& b, const MenuCore& core)
+        void BuildExclusions(FrameBuilder& b, const MenuCore& core, std::uint32_t now)
         {
+            const ExclusionPage& page = core.Exclusions();
+            const std::string& search = page.Search();
             const float cy = b.Y(kSearchY), left = b.X(kTextLeft + 10.0f);
             b.Box(b.X(kPanelW * 0.5f), cy, b.S(kPanelW * 0.5f - kTextLeft), b.S(kSearchHalfH), b.S(6.0f), kField, 0.85f,
                 (std::max)(1.0f, b.S(1.2f)), kMuted, 0.8f);
-            const float end = b.Typed(core.Search(), left, cy, kInk);
+            const float textEnd = b.Free(std::wstring(search.begin(), search.end()), left, b.X(kPanelW - kTextLeft - 10.0f), cy, kInk);
             const float caretW = (std::max)(0.5f, b.S(0.8f));
-            b.Box(end + b.S(2.0f), cy, caretW, b.S(10.0f), 0.0f, kInk, 0.9f);
-            if (core.Search().empty())
+            b.Box(textEnd + b.S(2.0f), cy, caretW, b.S(10.0f), 0.0f, kInk, 0.9f);
+            if (search.empty())
                 b.Text(MenuLabels::kSearchHint, left + b.S(8.0f), cy, FrameBuilder::kLeft, kMuted, 0.75f);
-            b.Text(MenuLabels::kExclusionsPending, b.X(kTextLeft), b.Y(kSearchHintY), FrameBuilder::kLeft, kMuted, 1.0f);
+
+            const float right = b.X(kListRight);
+            bool warning = false;
+            const std::wstring status = page.StatusLine(core.SkippedSources(), now, warning);
+            b.Free(status, b.X(kTextLeft), right, b.Y(kStatusY), warning ? kWarn : kMuted);
+
+            const std::vector<PageRow>& rows = page.Rows();
+            const std::size_t first = page.FirstVisible(), last = (std::min)(rows.size(), first + ExclusionPage::kVisibleRows);
+            static const std::wstring kExcluded = L"ausgeschlossen";
+            for (std::size_t i = first; i < last; ++i)
+            {
+                const PageRow& row = rows[i];
+                const float y = b.Y(kListTop + kListRowH * (static_cast<float>(i - first) + 0.5f));
+                if (i == page.Selected())
+                    b.Box(b.X(kPanelW * 0.5f), y, b.S(kPanelW * 0.5f - 16.0f), b.S(kListRowH * 0.5f - 1.0f), b.S(6.0f), kBand, 0.55f);
+                const std::wstring title = page.TitleOf(row, now);
+                if (row.kind == RowKind::Heading)
+                {
+                    const float end = b.Free(title, b.X(kTextLeft), right, y, kMuted);
+                    b.Box((end + b.S(8.0f) + right) * 0.5f, y, (right - end - b.S(8.0f)) * 0.5f, (std::max)(0.5f, b.S(0.6f)), 0.0f, kGold, 0.6f);
+                    continue;
+                }
+                float limit = right;
+                if (row.excluded)
+                {
+                    limit -= b.TextWidth(kExcluded);
+                    b.Free(kExcluded, limit, right + 1.0f, y, kWarn);
+                    limit -= b.S(12.0f);
+                }
+                const bool warn = row.kind == RowKind::Reset && page.ConfirmsReset(now);
+                const float end = b.Free(title, b.X(kListLeft), limit, y, warn ? kWarn : row.kind == RowKind::Note ? kMuted : kInk);
+                const std::wstring detail = page.DetailOf(row);
+                if (!detail.empty() && limit - end > b.S(60.0f))
+                    b.Free(detail, end + b.S(10.0f), limit, y, kMuted, 0.85f);
+            }
+            if (rows.size() > ExclusionPage::kVisibleRows)   // where in the list
+            {
+                const float track = kListRowH * static_cast<float>(ExclusionPage::kVisibleRows), all = static_cast<float>(rows.size());
+                const float thumb = (std::max)(12.0f, track * static_cast<float>(last - first) / all);
+                const float top = (track - thumb) * static_cast<float>(first) / (all - static_cast<float>(last - first));
+                b.Box(b.X(kPanelW - 11.0f), b.Y(kListTop + top + thumb * 0.5f), b.S(2.0f), b.S(thumb * 0.5f), b.S(2.0f), kBorderInk, 0.55f);
+            }
+            for (int line = 0; line < 2; ++line)
+                b.Free(page.InfoLine(line), b.X(kTextLeft), right, b.Y(kInfoTop + kInfoLineH * static_cast<float>(line)), kMuted);
         }
     }
 
@@ -450,7 +516,8 @@ namespace LootMenu
             return false;
 
         float s = 1.0f, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        PanelPlacement(vp, s, x0, y0, x1, y1);
+        PanelPlacement(vp, core.CurrentPage(), s, x0, y0, x1, y1);
+        const float panelH = PanelHeight(core.CurrentPage());
         out.scale = s;
         out.panelX0 = x0; out.panelY0 = y0; out.panelX1 = x1; out.panelY1 = y1;
         FrameBuilder b(out, vp.labels, s, x0, y0);
@@ -493,13 +560,13 @@ namespace LootMenu
         if (core.CurrentPage() == Page::Switches)
             BuildSwitches(b, core, vp.nowMs);
         else
-            BuildExclusions(b, core);
+            BuildExclusions(b, core, vp.nowMs);
 
         // Footer: rule, then the key hints left to right; gaps shrink (and the last hint goes)
         // when the text does not fit.
-        b.Box(b.X(kPanelW * 0.5f), b.Y(kFooterRuleY), b.S(kPanelW * 0.5f - 16.0f), (std::max)(0.5f, b.S(0.6f)), (std::max)(0.5f, b.S(0.6f)), kGold, 0.6f);
+        b.Box(b.X(kPanelW * 0.5f), b.Y(panelH - kFooterRuleUp), b.S(kPanelW * 0.5f - 16.0f), (std::max)(0.5f, b.S(0.6f)), (std::max)(0.5f, b.S(0.6f)), kGold, 0.6f);
         struct Segment { std::uint16_t id; bool chevrons; };
-        Segment segments[4];
+        Segment segments[5];
         int segmentCount = 0;
         segments[segmentCount++] = Segment{ MenuLabels::kFooterClose, false };
         if (fallback)
@@ -514,7 +581,17 @@ namespace LootMenu
             segments[segmentCount++] = Segment{ MenuLabels::kFooterTabExclusions, false };
         }
         else
+        {
+            const ExclusionPage& page = core.Exclusions();
+            if (page.Selected() < page.Rows().size())
+            {
+                const PageRow& row = page.Rows()[page.Selected()];
+                segments[segmentCount++] = Segment{ MenuLabels::kFooterSelect, true };
+                segments[segmentCount++] = Segment{ row.kind == RowKind::Reset ? MenuLabels::kFooterReset :
+                    row.excluded ? MenuLabels::kFooterAllow : MenuLabels::kFooterExclude, false };
+            }
             segments[segmentCount++] = Segment{ MenuLabels::kFooterTabSwitches, false };
+        }
         const float chevronW = b.S(24.0f);
         const float available = b.S(kPanelW - 2.0f * kTextLeft);
         float gap = b.S(18.0f);
@@ -532,7 +609,7 @@ namespace LootMenu
                 --segmentCount;
         }
         float x = b.X(kTextLeft);
-        const float fy = b.Y(kFooterY);
+        const float fy = b.Y(panelH - kFooterUp);
         for (int i = 0; i < segmentCount; ++i)
         {
             if (segments[i].chevrons)
@@ -759,6 +836,30 @@ namespace LootMenu
                 BakeLabels(wanted != 0 ? wanted : (current != nullptr ? current->bakedHeight : 1080), openVk, nowMs);
         }
         LogSummary(openVk, nowMs);
+    }
+
+    void SetExclusions(const ExclusionView& view)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_core.Exclusions().SetView(view);
+    }
+
+    void SetSeenItems(const std::vector<std::uint32_t>& ids)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_core.Exclusions().SetSeen(ids);
+    }
+
+    std::vector<LootConfig::ListChange> TakeListChanges()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_core.Exclusions().TakeChanges();
+    }
+
+    void SetListResult(LootConfig::ChangeResult result, std::uint32_t nowMs)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_core.Exclusions().SetResult(result, nowMs);
     }
 
     void Shutdown()

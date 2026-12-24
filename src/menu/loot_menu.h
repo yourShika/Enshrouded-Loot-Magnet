@@ -19,6 +19,7 @@
 #include <string>
 
 #include "config/menu_config.h"
+#include "menu/exclusion_page.h"
 #include "menu/game_input.h"
 #include "menu/menu_labels.h"
 #include "menu/menu_state.h"
@@ -37,7 +38,7 @@ namespace LootMenu
         std::uint32_t nowMs = 0;                      // animation clock (GetTickCount)
     };
 
-    constexpr std::uint32_t kMaxMenuSprites = 64;
+    constexpr std::uint32_t kMaxMenuSprites = 1024;     // the list draws one sprite per character
     enum MenuSpriteMode : std::uint32_t { kModeText = 1, kModeChevron = 7, kModePanel = 8, kModePill = 9 };
 
     // One sprite of shaders/pergament_sprite.hlsl minus the per-target fields (2/width,
@@ -70,7 +71,6 @@ namespace LootMenu
 
     enum class InputKind : std::uint8_t { Subclass = 0, Fallback = 1 };
     enum class Page : std::uint8_t { Switches = 0, Exclusions = 1 };
-    constexpr std::size_t kMaxSearchChars = 24;
 
     struct RowView
     {
@@ -93,10 +93,12 @@ namespace LootMenu
         static constexpr std::uint32_t kStateReadIntervalMs = 100;
 
         bool IsOpen() const { return m_open; }
-        void Open(std::uint32_t now);                 // page "Schalter", empty search field
+        void Open(std::uint32_t now);                 // page "Schalter", fresh page "Ausschluesse"
         void Close() { m_open = false; }
         Page CurrentPage() const { return m_page; }
-        const std::string& Search() const { return m_search; }   // a-z, 0-9 and space
+        ExclusionPage& Exclusions() { return m_exclusions; }
+        const ExclusionPage& Exclusions() const { return m_exclusions; }
+        std::uint32_t SkippedSources() const { return static_cast<std::uint32_t>(m_snap.skipped); }
         // Which keys the open menu owns right now.
         GameInput::Mode KeyMode() const
         {
@@ -127,20 +129,19 @@ namespace LootMenu
         {
             bool everRead = false;
             std::uint32_t readAt = 0;
-            LONG enabled = 0, available = 0, effective = 0, reasons = 0, mode = 0;
+            LONG enabled = 0, available = 0, reasons = 0, mode = 0, skipped = 0;
             LONG acked[EmbervaleLoot::kRowCount] = {};
         };
         struct Pending { bool active = false; LONG target = 0; bool state = false; std::uint32_t start = 0; };
 
         bool DisplayedOn(int row, std::uint32_t now) const;
-        void EditSearch(std::uint32_t vk);
         // A row that cannot run and names no reason counts as starting.
         EmbervaleLoot::Reason RowState(int row) const;
         float KnobAt(int row, std::uint32_t now) const;
 
         bool m_open = false;
         Page m_page = Page::Switches;
-        std::string m_search;
+        ExclusionPage m_exclusions;
         bool m_updateNotice = false;
         int m_selected = 0;
         InputKind m_input = InputKind::Subclass;
@@ -155,8 +156,8 @@ namespace LootMenu
 
     // Layout: fills `out` for `core` at `vp`. Pure.
     bool BuildFrame(const MenuCore& core, const MenuViewport& vp, MenuFrame& out);
-    // Panel placement and scale for a viewport (panel incl. border, without the shadow).
-    void PanelPlacement(const MenuViewport& vp, float& scale, float& x0, float& y0, float& x1, float& y1);
+    // Placement and scale of a page's panel for a viewport (panel incl. border, without the shadow).
+    void PanelPlacement(const MenuViewport& vp, Page page, float& scale, float& x0, float& y0, float& x1, float& y1);
 
     // ------------------------------------------------------------------ the instance
 
@@ -171,6 +172,11 @@ namespace LootMenu
     void Initialize(LogSink log, const LootConfig::MenuConfig& config, std::uint32_t nowMs); // first label bake, window subclass
     void SetOptions(const LootConfig::MenuConfig& config);
     void Tick(std::uint32_t nowMs, const Environment& environment);
+    // Worker thread: what the page "Ausschluesse" shows, and what the player wants changed there.
+    void SetExclusions(const ExclusionView& view);
+    void SetSeenItems(const std::vector<std::uint32_t>& ids);
+    std::vector<LootConfig::ListChange> TakeListChanges();
+    void SetListResult(LootConfig::ChangeResult result, std::uint32_t nowMs);
     void Shutdown();                                      // closes the menu and restores the window procedure
 
     bool IsOpen();                                        // any thread, one atomic load

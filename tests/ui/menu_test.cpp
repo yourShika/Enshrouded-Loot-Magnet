@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "config/file_io.h"
 #include "menu/game_input.h"
@@ -59,8 +60,9 @@ namespace
         for (Mode mode : { Mode::Closed, Mode::Menu, Mode::Search })
             for (std::uint32_t vk : { VK_F7, VK_F10, VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS, VK_MULTIPLY })
                 Check(!GameInput::IsMenuKey(vk, VK_F9, mode), "never a key of the menu: " + std::to_string(vk));
-        Check(GameInput::IsRepeatKey(VK_DOWN) && GameInput::IsRepeatKey(VK_NUMPAD2) && GameInput::IsRepeatKey(VK_BACK) && !GameInput::IsRepeatKey(VK_SPACE) &&
-            !GameInput::IsRepeatKey('A'), "auto-repeat only for up, down and Backspace");
+        Check(GameInput::IsRepeatKey(VK_DOWN) && GameInput::IsRepeatKey(VK_NUMPAD2) && GameInput::IsRepeatKey(VK_BACK) && GameInput::IsRepeatKey(VK_NEXT) &&
+            !GameInput::IsRepeatKey(VK_SPACE) && !GameInput::IsRepeatKey(VK_RETURN) && !GameInput::IsRepeatKey(VK_RIGHT) && !GameInput::IsRepeatKey('A'),
+            "auto-repeat only for up, down, page up, page down and Backspace");
     }
 
     void TestKeyFilter()
@@ -425,32 +427,232 @@ namespace
         };
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
         type("ABC");
-        Check(m.Search().empty() && m.KeyMode() == Mode::Menu, "page 'Schalter': letters are no text");
+        Check(m.Exclusions().Search().empty() && m.KeyMode() == Mode::Menu, "page 'Schalter': letters are no text");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
         Check(m.CurrentPage() == LootMenu::Page::Exclusions && m.KeyMode() == Mode::Search, "Tab: page 'Ausschluesse' with the search field");
         type(" ERZ 2");
-        Check(m.Search() == "erz 2", "letters, digits and space are text, no space in front");
+        Check(m.Exclusions().Search() == "erz 2", "letters, digits and space are text, no space in front");
         m.HandleKey(VK_BACK, VK_F9, 1000, true, s);
-        Check(m.Search() == "erz ", "Backspace removes one character");
+        Check(m.Exclusions().Search() == "erz ", "Backspace removes one character");
         // Every key that is not text leaves the text alone, also if it reached the menu.
         bool only = true;
         for (std::uint32_t vk = 1; vk < 256; ++vk)
         {
             LootMenu::MenuCore copy = m;
             copy.HandleKey(vk, VK_F9, 1000, true, s);
-            only &= AllowedAsText(vk) ? copy.Search().size() == m.Search().size() + 1 : vk == VK_BACK || copy.Search() == m.Search();
+            only &= AllowedAsText(vk) ? copy.Exclusions().Search().size() == m.Exclusions().Search().size() + 1 : vk == VK_BACK || copy.Exclusions().Search() == m.Exclusions().Search();
         }
         Check(only, "of all 256 keys only letters, digits and space add text");
         Check(s.toggleRequests[0] + s.toggleRequests[1] + s.toggleRequests[2] + s.toggleRequests[3] == 0, "the search field toggles no row");
         type("ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGH");
-        Check(m.Search().size() == LootMenu::kMaxSearchChars, "at most 24 characters");
+        Check(m.Exclusions().Search().size() == LootMenu::kMaxSearchChars, "at most 24 characters");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
-        Check(m.CurrentPage() == LootMenu::Page::Switches && m.KeyMode() == Mode::Menu && m.Search().size() == 24, "Tab goes back, the text stays");
+        Check(m.CurrentPage() == LootMenu::Page::Switches && m.KeyMode() == Mode::Menu && m.Exclusions().Search().size() == 24, "Tab goes back, the text stays");
         m.HandleKey(VK_TAB, VK_F9, 1000, true, s);
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
         Check(!m.IsOpen() && m.KeyMode() == Mode::Closed, "F9 closes from the search field");
         m.HandleKey(VK_F9, VK_F9, 1000, true, s);
-        Check(m.CurrentPage() == LootMenu::Page::Switches && m.Search().empty(), "a new opening starts on 'Schalter' with an empty field");
+        Check(m.CurrentPage() == LootMenu::Page::Switches && m.Exclusions().Search().empty(), "a new opening starts on 'Schalter' with an empty field");
+    }
+
+    // ------------------------------------------------------------------ page "Ausschluesse"
+
+    // Three names, one of them on two items, and an item without a German name.
+    LootMenu::ExclusionView PageView(std::initializer_list<std::uint32_t> excluded)
+    {
+        LootMenu::ExclusionView view;
+        view.state = LootConfig::ListState::Valid;
+        view.names = LootCatalog::LoadState::Ready;
+        const std::vector<LootCatalog::GameItem> items = { { 0x10, 5, "\xC3\x9C" "bles Buch", "Bad Book", "Book_A" }, { 0x20, 5, "Buch", "Book", "Book_B" },
+            { 0x30, 5, "Buch", "Tome", "Book_C" }, { 0x40, 5, "", "Axe", "Tool_Axe" } };
+        view.catalog = std::make_shared<LootCatalog::ItemCatalog>(items);
+        for (const std::uint32_t id : excluded)
+            view.excluded.push_back({ id, "Notiz" });
+        return view;
+    }
+
+    std::wstring TextOf(const LootMenu::ExclusionPage& page, std::uint32_t now = 1000)
+    {
+        std::wstring text;
+        for (std::size_t i = 0; i < page.Rows().size(); ++i)
+            text += (i == page.Selected() ? L">" : L"") + page.TitleOf(page.Rows()[i], now) + (page.Rows()[i].excluded ? L"*" : L"") + L"|";
+        return text;
+    }
+
+    void TestExclusionPage()
+    {
+        std::printf("page 'Ausschluesse'\n");
+        using LootConfig::ChangeResult;
+        using Kind = LootConfig::ListChange::Kind;
+        using LootConfig::ListState;
+        LootMenu::ExclusionPage page;
+        const auto key = [&](std::uint32_t vk, std::uint32_t now = 1000) { page.HandleKey(vk, now); };
+        const auto type = [&](const char* keys) { for (; *keys != 0; ++keys) key(static_cast<std::uint32_t>(*keys)); };
+        const auto wish = [&](Kind kind, std::vector<std::uint32_t> ids) {
+            const std::vector<LootConfig::ListChange> changes = page.TakeChanges();
+            if (changes.size() != 1 || changes[0].kind != kind || changes[0].items.size() != ids.size())
+                return false;
+            for (std::size_t i = 0; i < ids.size(); ++i)
+                if (changes[0].items[i].id != ids[i])
+                    return false;
+            return true;
+        };
+        bool warning = false;
+
+        page.SetView(PageView({}));
+        page.Enter();
+        Check(TextOf(page) == L"Ausgeschlossen|Nichts. Zum Hinzuf\u00FCgen oben einen Namen tippen.|", "empty list: a hint, nothing to select, no reset");
+        for (std::uint32_t vk = 1; vk < 256; ++vk)
+            if (!AllowedAsText(vk))
+                key(vk);
+        Check(page.TakeChanges().empty() && page.StatusLine(0, 1000, warning) == L"0 Gegenst\u00E4nde ausgeschlossen" && !warning, "no key does anything");
+
+        // Rows and their order; ids nobody knows come last.
+        page.SetView(PageView({ 0x99, 0x30, 0x40, 0x10 }));
+        Check(TextOf(page) == L"Ausgeschlossen|>Axe*|Buch*|\u00DC" L"bles Buch*|Unbekannter Gegenstand 0x00000099*|Liste zur\u00FCcksetzen \u2026|", "the list by name, unknown ids last, reset");
+        Check(page.StatusLine(0, 1000, warning) == L"4 Gegenst\u00E4nde ausgeschlossen" && page.StatusLine(1, 1000, warning) == L"4 Gegenst\u00E4nde ausgeschlossen \u00B7 1 Fund liegen gelassen",
+            "count, and what was left behind");
+        Check(page.DetailOf(page.Rows()[1]).empty() && page.DetailOf(page.Rows()[2]) == L"Book_C", "the internal name stands next to a name that is not unique");
+        Check(page.InfoLine(0) == L"0x00000040 \u00B7 Tool_Axe" && page.InfoLine(1).empty(), "number and internal name of the selected row");
+
+        // Keys on the list.
+        key(VK_DOWN);
+        Check(page.InfoLine(1).find(L"alle 2 mit diesem Namen") != std::wstring::npos, "hint: all with this name");
+        key(VK_RETURN);
+        Check(wish(Kind::Remove, { 0x30 }), "Enter on an excluded item: allow it");
+        key(VK_NUMPAD5);
+        Check(wish(Kind::Remove, { 0x30 }), "Num 5 does the same");
+        key(VK_DELETE);
+        Check(wish(Kind::Remove, { 0x30 }), "Delete too");
+        key(VK_RIGHT);
+        const std::vector<LootConfig::ListChange> both = page.TakeChanges();
+        Check(both.size() == 1 && both[0].kind == Kind::Add && both[0].items.size() == 2 && both[0].items[0].id == 0x20 && both[0].items[1].id == 0x30 && both[0].items[0].name == "Buch",
+            "right: every item with this name, with the name as memo");
+        key(VK_LEFT);
+        Check(wish(Kind::Remove, { 0x20, 0x30 }), "left: allow every item with this name");
+        key(VK_UP);
+        key(VK_RIGHT);
+        Check(page.TakeChanges().empty(), "a unique name: right does nothing");
+        page.SetView(PageView({ 0x99, 0x30, 0x10 }));
+        Check(TextOf(page).find(L">Buch*") != std::wstring::npos, "the selected item disappears: the next one is selected");
+        page.SetView(PageView({ 0x99, 0x20, 0x30, 0x10 }));
+        Check(page.Rows()[page.Selected()].id == 0x30, "the selection stays on its item when another one comes in front");
+        key(VK_DOWN);
+        key(VK_DOWN);
+        Check(page.InfoLine(0) == L"Notiz in der Liste: Notiz", "an unknown id shows the memo");
+
+        // Reset needs a second press.
+        key(VK_DOWN);
+        key(VK_RETURN, 2000);
+        Check(page.TakeChanges().empty() && page.ConfirmsReset(2100) && TextOf(page, 2100).find(L">Wirklich alles erlauben? Noch einmal Enter.") != std::wstring::npos, "first press only asks");
+        key(VK_UP, 2200);
+        key(VK_DOWN, 2300);
+        key(VK_RETURN, 2400);
+        Check(page.TakeChanges().empty() && page.ConfirmsReset(2500), "another key in between: it asks again");
+        key(VK_RETURN, 2400 + LootMenu::ExclusionPage::kConfirmMs);
+        Check(page.TakeChanges().empty(), "too late: it asks again");
+        key(VK_RETURN, 2500 + LootMenu::ExclusionPage::kConfirmMs);
+        Check(wish(Kind::Reset, {}) && !page.ConfirmsReset(2600 + LootMenu::ExclusionPage::kConfirmMs), "second press: reset");
+
+        // Search.
+        page.SetView(PageView({ 0x99, 0x30 }));
+        page.Enter();
+        type("BUCH");
+        Check(TextOf(page) == L">Buch|Buch*|\u00DC" L"bles Buch|" && page.StatusLine(3, 1000, warning) == L"2 Gegenst\u00E4nde ausgeschlossen \u00B7 3 Treffer", "search: all hits, excluded ones marked");
+        key(VK_RETURN);
+        Check(wish(Kind::Add, { 0x20 }), "Enter on a hit: exclude it");
+        key(VK_DELETE);
+        Check(page.TakeChanges().empty(), "Delete on an allowed item does nothing");
+        type(" UBL");
+        Check(TextOf(page) == L">\u00DC" L"bles Buch|", "two words, umlaut as one letter");
+        page.Enter();
+        type("UEBLES");
+        Check(TextOf(page) == L">\u00DC" L"bles Buch|", "umlaut as two letters");
+        page.Enter();
+        type("TOME");
+        Check(TextOf(page) == L">Buch*|", "English name");
+        page.Enter();
+        type("0X00000099");
+        Check(TextOf(page) == L">Unbekannter Gegenstand 0x00000099*|", "an unknown id by its number");
+        type("Z");
+        Check(TextOf(page) == L"Kein Gegenstand gefunden.|" && page.Selected() == page.Rows().size(), "no hit");
+
+        // The names in another language: the same items are excluded.
+        LootMenu::ExclusionView english = PageView({ 0x30, 0x10 });
+        std::vector<LootCatalog::GameItem> items = { { 0x10, 5, "", "Bad Book", "Book_A" }, { 0x20, 5, "", "Book", "Book_B" }, { 0x30, 5, "", "Tome", "Book_C" } };
+        english.catalog = std::make_shared<LootCatalog::ItemCatalog>(items);
+        page.SetView(english);
+        page.Enter();
+        Check(TextOf(page) == L"Ausgeschlossen|>Bad Book*|Tome*|Liste zur\u00FCcksetzen \u2026|", "names in another language: the same items");
+
+        // Without names.
+        LootMenu::ExclusionView nameless = PageView({ 0x30 });
+        nameless.catalog = nullptr;
+        nameless.names = LootCatalog::LoadState::Loading;
+        page.SetView(nameless);
+        page.Enter();
+        Check(TextOf(page) == L"Ausgeschlossen|>Unbekannter Gegenstand 0x00000030*|Liste zur\u00FCcksetzen \u2026|", "names not read yet: numbers");
+        type("X9");
+        Check(TextOf(page).find(L"werden noch gelesen") != std::wstring::npos, "search says why there is nothing");
+        nameless.names = LootCatalog::LoadState::Failed;
+        page.SetView(nameless);
+        Check(TextOf(page).find(L"nicht verf\u00FCgbar") != std::wstring::npos, "and when the names cannot be read");
+
+        // "Zuletzt gesehen" stands still while the menu is open.
+        page.SetView(PageView({ 0x30 }));
+        page.SetSeen({ 0x20, 0x30, 0x77 });
+        page.Enter();
+        Check(TextOf(page) == L"Zuletzt gesehen|>Buch|Buch*|Unbekannter Gegenstand 0x00000077|Ausgeschlossen|Buch*|Liste zur\u00FCcksetzen \u2026|", "'Zuletzt gesehen' first, excluded ones marked");
+        page.SetSeen({ 0x40, 0x20 });
+        page.SetView(PageView({ 0x30, 0x20 }));
+        Check(TextOf(page).find(L"Zuletzt gesehen|>Buch*|Buch*|Unbekannter") == 0, "new sightings wait for the next opening, marks are updated at once");
+        key(VK_RETURN);
+        Check(wish(Kind::Remove, { 0x20 }), "Enter works there too");
+        page.Enter();
+        Check(TextOf(page).find(L"Zuletzt gesehen|>Axe|Buch*|Ausgeschlossen|") == 0, "next opening: the new ones");
+
+        // States of the file and results.
+        LootMenu::ExclusionView broken = PageView({});
+        broken.state = ListState::Paused;
+        page.SetSeen({});
+        page.SetView(broken);
+        page.Enter();
+        Check(TextOf(page) == L"Die Liste ist besch\u00E4digt. Automatisches Sammeln ist pausiert.|>Neue leere Liste anlegen \u2026|", "paused: said, with the way out");
+        key(VK_RETURN);
+        key(VK_RETURN);
+        Check(wish(Kind::Reset, {}), "which also needs two presses");
+        broken = PageView({ 0x30 });
+        broken.state = ListState::ReadOnly;
+        page.SetView(broken);
+        Check(TextOf(page).find(L"neueren Version") != std::wstring::npos && TextOf(page).find(L"zur\u00FCcksetzen") == std::wstring::npos, "newer version: no reset");
+        broken.state = ListState::FromBackup;
+        page.SetView(broken);
+        Check(TextOf(page).find(L"letzte gute Kopie") != std::wstring::npos, "copy in use: said");
+        for (const ChangeResult result : { ChangeResult::Busy, ChangeResult::TooMany, ChangeResult::Damaged, ChangeResult::NewerVersion, ChangeResult::NotSaved })
+        {
+            page.SetResult(result, 5000);
+            const std::wstring text = page.StatusLine(0, 5100, warning);
+            Check(warning && !text.empty() && page.StatusLine(0, 5000 + LootMenu::ExclusionPage::kNoticeMs, warning) != text && !warning, "result " + std::to_string(static_cast<int>(result)) + " is shown for a while");
+        }
+
+        // A long list scrolls, and the selection is always in view.
+        LootMenu::ExclusionView longer = PageView({});
+        for (std::uint32_t id = 1; id <= 300; ++id)
+            longer.excluded.push_back({ id * 7, "" });
+        page.SetView(longer);
+        page.Enter();
+        bool visible = true;
+        for (const std::uint32_t vk : { VK_NEXT, VK_NEXT, VK_DOWN, VK_PRIOR, VK_UP, VK_PRIOR, VK_PRIOR, VK_UP, VK_UP, VK_DOWN, VK_DOWN, VK_DOWN })
+        {
+            key(vk);
+            visible &= page.Selected() >= page.FirstVisible() && page.Selected() < page.FirstVisible() + LootMenu::ExclusionPage::kVisibleRows;
+        }
+        Check(visible, "the selected row is always visible");
+        page.Enter();
+        key(VK_UP);
+        Check(page.Rows()[page.Selected()].kind == LootMenu::RowKind::Reset && page.FirstVisible() + LootMenu::ExclusionPage::kVisibleRows == page.Rows().size(), "up from the first item: reset, at the end");
+        key(VK_DOWN);
+        Check(page.FirstVisible() == 0 && page.Selected() == 1, "and back, with the heading in view");
     }
 
     // The collecting side on a second thread answers every toggle in the documented order (masks, then
@@ -553,7 +755,7 @@ namespace
         vp.width = 1920;
         vp.height = 1080;
         float s = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        PanelPlacement(vp, s, x0, y0, x1, y1);
+        PanelPlacement(vp, Page::Switches, s, x0, y0, x1, y1);
         Check(std::fabs(s - 1.0f) < 1e-6f && x1 - x0 == 560.0f && y1 - y0 == 330.0f, "1080p: 560 x 330");
         Check(x0 == 32.0f && y0 == 375.0f, "default: left, 32 px margin, vertically centred");
         const struct { MenuPosition position; float x, y; } places[] = { { MenuPosition::LeftTop, 32.0f, 32.0f }, { MenuPosition::LeftBottom, 32.0f, 718.0f },
@@ -561,21 +763,23 @@ namespace
         for (const auto& place : places)
         {
             vp.position = place.position;
-            PanelPlacement(vp, s, x0, y0, x1, y1);
+            PanelPlacement(vp, Page::Switches, s, x0, y0, x1, y1);
             Check(x0 == place.x && y0 == place.y, "position " + std::to_string(static_cast<int>(place.position)));
         }
         vp.width = 2560;
         vp.height = 1440;
-        PanelPlacement(vp, s, x0, y0, x1, y1);
+        PanelPlacement(vp, Page::Switches, s, x0, y0, x1, y1);
         Check(x1 - x0 == 747.0f && y1 - y0 == 440.0f, "1440p: 747 x 440");
         vp.width = 3840;
         vp.height = 2160;
-        PanelPlacement(vp, s, x0, y0, x1, y1);
+        PanelPlacement(vp, Page::Switches, s, x0, y0, x1, y1);
         Check(x1 - x0 == 1120.0f && y1 - y0 == 660.0f, "2160p: 1120 x 660");
         vp.width = 640;
         vp.height = 360;
-        PanelPlacement(vp, s, x0, y0, x1, y1);
+        PanelPlacement(vp, Page::Switches, s, x0, y0, x1, y1);
         Check(x0 >= 0.0f && y0 >= 0.0f && x1 <= 640.0f && y1 <= 360.0f, "tiny window: panel shrinks to fit");
+        PanelPlacement(vp, Page::Exclusions, s, x0, y0, x1, y1);
+        Check(x0 >= 0.0f && y0 >= 0.0f && x1 <= 640.0f && y1 <= 360.0f, "tiny window: the taller page too");
 
         MenuState state;
         const std::uint32_t now = 10000;
@@ -602,10 +806,37 @@ namespace
         CheckFrame(core, vp, "polled keys", 17);                    // no tabs, Numpad footer
         core.SetInputKind(InputKind::Subclass);
         core.HandleKey(VK_TAB, VK_F9, now, true, state);
-        CheckFrame(core, vp, "exclusions, empty", 7);
+        PanelPlacement(vp, Page::Exclusions, s, x0, y0, x1, y1);
+        Check(x1 - x0 == 560.0f && y1 - y0 == 488.0f && x0 == 32.0f && y0 == 296.0f, "page 'Ausschluesse' at 1080p: 560 x 488");
+        CheckFrame(core, vp, "exclusions, empty", 60);
         for (std::size_t i = 0; i < kMaxSearchChars; ++i)
             core.HandleKey('W', VK_F9, now, true, state);           // the widest letter
-        CheckFrame(core, vp, "exclusions, full search field", 6 + 24);
+        CheckFrame(core, vp, "exclusions, full search field", 60 + 24);
+
+        // The worst case: long names, all twice, all excluded, a full view.
+        std::vector<LootCatalog::GameItem> items;
+        ExclusionView view;
+        view.state = LootConfig::ListState::Valid;
+        view.names = LootCatalog::LoadState::Ready;
+        for (std::uint32_t id = 1; id <= 1000; ++id)
+        {
+            const std::string number = std::to_string(id / 2);
+            items.push_back({ id, 1, "illi li ili ill iil ili li ilil ili " + number, "", "il_il_illi_lili_lil_iili_lil_il_il_iilil_ilili_il_il_" + number });
+            view.excluded.push_back({ id, "" });
+        }
+        view.catalog = std::make_shared<LootCatalog::ItemCatalog>(items);
+        core.Exclusions().SetView(view);
+        core.Exclusions().Enter();
+        for (const std::uint32_t skipped : { 0u, 99999u })
+        {
+            state.skippedSources = static_cast<LONG>(skipped);
+            core.ReadState(state, now);
+            CheckFrame(core, vp, "exclusions, full list", 400);
+        }
+        BuildFrame(core, vp, frame);
+        std::printf("  info: %u of %u sprites with a full list\n", frame.count, kMaxMenuSprites);
+        core.HandleKey(VK_UP, VK_F9, now, true, state);
+        CheckFrame(core, vp, "exclusions, end of the list", 400);
         vp.width = 0;
         Check(!BuildFrame(core, vp, frame), "no viewport: nothing");
     }
@@ -631,10 +862,20 @@ namespace
         Check(LabelText(kStateListPaused, VK_F9) == L"Ausschlussliste besch\u00E4digt - Sammeln pausiert" &&
             LabelText(kNoticeUpdateMinimap, VK_F9) == L"Bitte Minimap Plus aktualisieren" && LabelText(kTabExclusions, VK_F9) == L"Ausschl\u00FCsse",
             "texts fixed by the contract");
-        Check(LabelText(static_cast<LabelId>(kGlyphA + 25), 0) == L"z" && LabelText(kGlyph0, 0) == L"0" && LabelText(static_cast<LabelId>(kLabelCount - 1), 0) == L"9",
-            "search letters a-z, 0-9");
+        // Single characters: every one the label table names is found again, blanks and strangers are not.
+        std::uint32_t glyphs = 0;
+        bool roundTrip = true;
+        for (std::uint32_t ch = 0; ch < 0x10000; ++ch)
+            if (const std::uint16_t id = GlyphLabel(static_cast<wchar_t>(ch)); id != kNoLabel)
+            {
+                ++glyphs;
+                roundTrip &= id >= kFirstGlyph && id < kLabelCount && LabelText(static_cast<LabelId>(id), 0) == std::wstring(1, static_cast<wchar_t>(ch));
+            }
+        Check(roundTrip && glyphs == static_cast<std::uint32_t>(kLabelCount - kFirstGlyph), "characters: " + std::to_string(glyphs));
+        Check(GlyphLabel(L' ') == kNoLabel && GlyphLabel(0xA0) == kNoLabel && GlyphLabel(0xAD) == kNoLabel && GlyphLabel(0x4E2D) == kNoLabel && GlyphLabel(0) == kNoLabel &&
+            GlyphLabel(0xDF) != kNoLabel && GlyphLabel(0x201E) != kNoLabel, "umlauts and quotation marks are there, blanks are not");
         bool clean = true, nonEmpty = true;
-        for (std::uint16_t id = 0; id < kLabelCount; ++id)
+        for (std::uint16_t id = 0; id < kFirstGlyph; ++id)
         {
             const std::wstring t = LabelText(static_cast<LabelId>(id), VK_F9);
             nonEmpty &= !t.empty();
@@ -662,7 +903,7 @@ namespace
                 for (std::uint32_t y = r.y; y < static_cast<std::uint32_t>(r.y + r.h); ++y)
                     for (std::uint32_t x = r.x; x < static_cast<std::uint32_t>(r.x + r.w); ++x)
                         sum += set->alpha[static_cast<std::size_t>(y) * kAtlasWidth + x];
-                ok &= sum > 255u * 4u;
+                ok &= sum > (id < kFirstGlyph ? 255u * 4u : 255u);   // a full stop is small
             }
             Check(ok, "every strip rasterised with full glyph coverage and ink");
             Check(set->missingGlyphLabels == 0, "no missing glyphs");
@@ -680,9 +921,11 @@ namespace
                 widest = (std::max)(widest, width(id));
                 fits &= 26.0f + width(id) + 8.0f <= stateLeft;
             }
-            for (std::uint16_t id : { kModeSolo, kModeHost, kModeClient, kModeUnknown, kNoticeUpdateMinimap, kExclusionsPending })
+            for (std::uint16_t id : { kModeSolo, kModeHost, kModeClient, kModeUnknown, kNoticeUpdateMinimap })
                 fits &= 22.0f + width(id) <= 560.0f - 22.0f;
-            Check(fits, "every hint, reason, mode line and tab fits the panel");
+            for (std::uint16_t enter : { kFooterExclude, kFooterAllow, kFooterReset })
+                fits &= width(kFooterClose) + 24.0f + width(kFooterSelect) + width(enter) + width(kFooterTabSwitches) + 3 * 10.0f <= 560.0f - 44.0f;
+            Check(fits, "every hint, reason, mode line, tab and footer of the list fits the panel");
             std::printf("  info: widest second line %.0f of %.0f\n", widest, stateLeft - 34.0f);
         }
         bool monotonic = true;
@@ -872,36 +1115,125 @@ namespace
 
     // ------------------------------------------------------------------ LootUi
 
-    void TestLootUi(const std::wstring& folder)
+    void TestLootUi(HWND window, const std::wstring& folder)
     {
         std::printf("LootUi\n");
         CreateDirectoryW(folder.c_str(), nullptr);
         const std::wstring menu = folder + L"\\loot_menu.json", list = folder + L"\\loot_exclusions.json";
-        DeleteFileW(menu.c_str());
-        DeleteFileW(list.c_str());
+        const auto clear = [&] {
+            for (const std::wstring& file : { menu, list, list + L".bak", list + L".bad", folder + L"\\item_catalog.json" })
+                DeleteFileW(file.c_str());
+        };
+        clear();
         Check(LootUi::CurrentFilter() == nullptr && LootFilter::Check(LootUi::CurrentFilter(), true, 5) == LootFilter::kListPaused, "before Start: no filter = paused");
         LootUi::StartParams params;
         Check(!LootUi::Start(params), "Start without folder and log refuses");
         params.log = &Test::Log;
-        params.configDir = folder.c_str();
+        params.configDir = params.dataDir = params.gameDir = folder.c_str();   // no game files there
         Check(LootUi::Start(params), "Start");
-        const LootFilter::ItemFilter* filter = LootUi::CurrentFilter();
-        Check(filter != nullptr && filter->state == LootFilter::kReady && filter->count == 0, "no list file: ready and empty");
-        Check(LootConfig::FileStamp(menu) != 0, "loot_menu.json written");
+        const LootFilter::ItemFilter* const empty = LootUi::CurrentFilter();
+        Check(empty != nullptr && empty->state == LootFilter::kReady && empty->count == 0, "no list file: ready and empty");
+        Check(LootConfig::FileStamp(menu) != 0 && LootConfig::FileStamp(list) == 0, "loot_menu.json written, no list made up");
 
         Test::g_log.clear();
         LootConfig::WriteFileAtomic(menu, "{\"schema\":1,\"menu_key\":\"F6\"}");
-        const std::uint32_t now = GetTickCount();
-        LootUi::Tick(now + 100);
+        std::uint32_t now = GetTickCount();
+        LootUi::Tick(now += 100);
         Check(Test::LogCount("key=F6") == 0, "the file is looked at once a second");
-        LootUi::Tick(now + 1100);
+        LootUi::Tick(now += 1000);
         Check(Test::LogCount("menu | key=F6") == 1, "a changed file is read while running");
-        LootUi::NoteSeen(LootEngine::SeenItem{});
+
+        // The launcher changes the list: the hooks see it within a second.
+        LootConfig::WriteFileAtomic(list, "{\"schema\":1,\"revision\":1,\"items\":[{\"id\":\"0x00000005\"}]}");
+        LootUi::Tick(now += 1000);
+        const LootFilter::ItemFilter* const five = LootUi::CurrentFilter();
+        Check(five != empty && five->Contains(5) && five->version > empty->version && empty->count == 0, "a new list is a new snapshot, the old one is unchanged");
+        LootUi::Tick(now += 1000);
+        Check(LootUi::CurrentFilter() == five, "no change, no new snapshot");
+        LootConfig::WriteFileAtomic(list, "{\"schema\":1,");
+        LootUi::Tick(now += 1000);
+        Check(LootUi::CurrentFilter() == five && Test::LogCount("last good copy") == 1, "damaged while running: the list stays");
+        DeleteFileW((list + L".bak").c_str());
+        LootConfig::WriteFileAtomic(list, "damaged again");
+        LootUi::Tick(now += 1000);
+        Check(LootFilter::Check(LootUi::CurrentFilter(), true, 1) == LootFilter::kListPaused, "damaged without a copy: paused, never 'empty'");
         LootUi::Stop();
-        LootConfig::WriteFileAtomic(list, "{}");
-        Check(LootUi::Start(params) && LootUi::CurrentFilter()->state == LootFilter::kPaused, "a list file this version cannot read: paused, never 'empty'");
+        Check(LootUi::Start(params) && LootFilter::Check(LootUi::CurrentFilter(), true, 1) == LootFilter::kListPaused, "also after a restart");
         LootUi::Stop();
-        DeleteFileW(list.c_str());
+
+        // From the key to the file and the hooks. LootUi asks Windows whether this process is in front;
+        // that is never so here, so the menu is driven directly and LootUi carries out what it wants.
+        clear();
+        LootUi::Start(params);
+        MenuState& state = EmbervaleLoot::State();
+        InitState(state);
+        now = GetTickCount();
+        const auto press = [&](std::uint32_t vk) {
+            LootMenu::Tick(now += 50, kPlaying);
+            Test::Press(window, vk);
+            LootMenu::Pump(now);
+        };
+        LootEngine::SeenItem seen;
+        for (const std::uint32_t id : { 0x11u, 0x22u, 0x33u, 0x22u, 0u })
+        {
+            seen.itemId = id;
+            seen.tickMs = now += 1;
+            LootUi::NoteSeen(seen);
+        }
+        LootUi::Tick(now += 50);
+        LootMenu::Tick(now += 50, kPlaying);
+        Test::Press(window, VK_F9);
+        LootMenu::Tick(now += 50, kPlaying);
+        Check(LootMenu::IsOpen(), "menu open");
+        press(VK_TAB);
+        press(VK_RETURN);                                // the newest sighting is selected: 0x22
+        LootUi::Tick(now += 50);
+        Check(LootUi::CurrentFilter()->count == 1 && LootUi::CurrentFilter()->Contains(0x22), "Enter: in the next tick the hooks have it");
+        std::string text;
+        LootConfig::ReadFileBytes(list, text);
+        Check(text.find("0x00000022") != std::string::npos && LootConfig::FileStamp(list + L".bak") != 0, "and the file");
+
+        const auto open = [&] {
+            for (int i = 0; i < 2; ++i)
+                LootMenu::Tick(now += 50, kPlaying);
+            Test::Press(window, VK_F9);
+            LootMenu::Tick(now += 50, kPlaying);
+            press(VK_TAB);
+        };
+        open();
+        {
+            const LootConfig::FileLock other(list, 0);
+            press(VK_DOWN);
+            press(VK_RETURN);
+            Test::g_log.clear();
+            LootUi::Tick(now += 50);
+            LootUi::Tick(now += 200);
+            Check(Test::LogCount("refused") == 0 && LootUi::CurrentFilter()->count == 1, "list locked: the change waits");
+            LootUi::Tick(now += 400);
+            Check(Test::LogCount("refused") == 1 && LootUi::CurrentFilter()->count == 1, "after half a second it is refused, never forced");
+        }
+        LootUi::Tick(now += 50);
+        Check(LootUi::CurrentFilter()->count == 1, "and does not come later");
+
+        // Many threads, more sightings than slots: nothing breaks, the menu gets the newest ones.
+        std::vector<std::thread> hooks;
+        for (std::uint32_t t = 0; t < 4; ++t)
+            hooks.emplace_back([t] {
+                LootEngine::SeenItem item;
+                for (std::uint32_t i = 1; i <= 20000; ++i)
+                {
+                    item.itemId = (t + 1) << 16 | i;
+                    item.tickMs = i;
+                    LootUi::NoteSeen(item);
+                }
+            });
+        for (int i = 0; i < 50; ++i)
+            LootUi::Tick(now += 50);
+        for (std::thread& hook : hooks)
+            hook.join();
+        LootUi::Tick(now += 50);
+        LootUi::Stop();
+        clear();
     }
 }
 
@@ -914,6 +1246,7 @@ int wmain(int argc, wchar_t** argv)
     TestPollerAndRing();
     TestMenuCore();
     TestSearch();
+    TestExclusionPage();
     TestToggleStress();
     TestLayout();
     TestLabels();
@@ -922,7 +1255,7 @@ int wmain(int argc, wchar_t** argv)
     {
         TestInstance(window);
         TestOldMinimap(window);
-        TestLootUi(argv[1]);
+        TestLootUi(window, argv[1]);
     }
     return Test::Finish("menu_test");
 }

@@ -1,7 +1,7 @@
 #pragma once
 
-// Loot menu text: German label strips and the letters of the search field, rasterised with GDI into
-// one alpha atlas. Bake() is pure and runs on the worker thread (it costs 12-21 ms with the first
+// Loot menu text: German label strips and single characters (search field, item names), rasterised with
+// GDI into one alpha atlas. Bake() is pure and runs on the worker thread (it costs 12-21 ms with the first
 // font load), never on the present thread. The result is published as an immutable LabelSet; the
 // present thread only compares a version number and, after a change, copies a shared_ptr under a
 // short lock. Umlauts are \u escapes, so they survive any source encoding.
@@ -31,15 +31,18 @@ namespace MenuLabels
         kFooterClose,                                // "<key> Schliessen" with the configured open key
         kFooterSelect, kFooterToggle,                // subclass input (arrows drawn as chevrons before kFooterSelect)
         kFooterTabExclusions, kFooterTabSwitches,
+        kFooterExclude, kFooterAllow, kFooterReset,  // what Enter does with the selected row of the list
         kFooterNumSelect, kFooterNumToggle,          // fallback input (Numpad only)
         kNoticeUpdateMinimap,                        // an old Minimap Plus with its own loot menu is running
         kTabSwitches, kTabExclusions,
-        kSearchHint, kExclusionsPending,
-        kGlyphA,                                     // a-z, then 0-9: the search text
-        kGlyph0 = kGlyphA + 26,
-        kLabelCount = kGlyph0 + 10,
+        kSearchHint,
+        kFirstGlyph,                                 // one character each, see GlyphLabel
+        kLabelCount = kFirstGlyph + 94 + 94 + 8,     // ASCII, Latin-1 and kMoreGlyphs, without the blanks
         kNoLabel = 0xFFFF,
     };
+
+    // The strip of one character; kNoLabel for blanks and everything the atlas does not hold.
+    std::uint16_t GlyphLabel(wchar_t ch);
 
     enum FontRole : std::uint8_t { kFontTitle = 0, kFontRow, kFontSub, kFontState, kFontSmall, kFontRoleCount };
 
@@ -48,7 +51,7 @@ namespace MenuLabels
     constexpr bool kRoleBold[kFontRoleCount] = { true, false, false, false, false };
 
     constexpr std::uint32_t kAtlasWidth = 2048;
-    constexpr std::uint32_t kAtlasHeight = 1024;
+    constexpr std::uint32_t kAtlasHeight = 1536;       // the largest scale needs more than 1024 rows
     constexpr std::uint32_t kStripPadX = 2;          // px of empty coverage left and right of the text
     constexpr std::uint32_t kStripPadY = 1;
     constexpr std::uint32_t kAtlasGap = 2;           // px between strips (no bleeding under linear filtering)
@@ -58,7 +61,7 @@ namespace MenuLabels
         std::uint16_t x = 0, y = 0, w = 0, h = 0;    // atlas px, including padding
         std::uint16_t inkLeft = 0, inkRight = 0;     // first/last column with coverage (relative to x)
         std::uint16_t inkTop = 0, inkBottom = 0;     // first/last row with coverage (relative to y)
-        std::uint16_t advance = 0;                   // px to the next character (search text)
+        std::uint16_t advance = 0;                   // px to the next character
         std::uint8_t face = 0;                       // index into kFaces
         bool present = false;                        // rasterised and placed
         bool glyphsOk = false;                       // every character exists in the face used

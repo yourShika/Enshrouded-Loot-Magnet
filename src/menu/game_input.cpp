@@ -142,7 +142,7 @@ namespace GameInput
 
     bool IsRepeatKey(std::uint32_t vk)
     {
-        return vk == VK_UP || vk == VK_DOWN || vk == VK_NUMPAD8 || vk == VK_NUMPAD2 || vk == VK_BACK;
+        return vk == VK_UP || vk == VK_DOWN || vk == VK_NUMPAD8 || vk == VK_NUMPAD2 || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_BACK;
     }
 
     FilterResult KeyFilter::OnKeyDown(std::uint32_t vk, LPARAM lParam, Mode mode)

@@ -1,7 +1,7 @@
 #pragma once
 
 // Loot menu renderer: sprite pipeline (modes 1, 7, 8, 9 of shaders/pergament_sprite.hlsl), one
-// descriptor set and one RGBA8 label atlas (2048 x 1024, coverage in alpha). The host
+// descriptor set and one RGBA8 label atlas (2048 x 1536, coverage in alpha). The host
 // (overlay_host.cpp) passes every Vulkan object, calls run under the host's lock, and a failure
 // returns false with the reason in Error(). While the menu is closed the host calls nothing here.
 // Origin: src/rework/gpu_menu.* of Enshrouded Minimap Plus, commit 0c9796b (MIT).

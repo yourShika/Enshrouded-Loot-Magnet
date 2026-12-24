@@ -15,6 +15,17 @@ namespace MenuLabels
     namespace
     {
         constexpr int kFaceCount = 3;
+        constexpr wchar_t kMoreGlyphs[] = L"\u2013\u2014\u2018\u2019\u201C\u201D\u201E\u2026";   // dashes, quotation marks, ellipsis
+        constexpr int kAsciiGlyphs = 94, kLatinGlyphs = 94;  // 0x21-0x7E; 0xA1-0xFF without the soft hyphen 0xAD
+        static_assert(kFirstGlyph + kAsciiGlyphs + kLatinGlyphs + (sizeof(kMoreGlyphs) / sizeof(wchar_t) - 1) == kLabelCount);
+
+        wchar_t GlyphChar(int index)
+        {
+            if (index < kAsciiGlyphs)
+                return static_cast<wchar_t>(0x21 + index);
+            index -= kAsciiGlyphs;
+            return index < kLatinGlyphs ? static_cast<wchar_t>((index < 0xAD - 0xA1 ? 0xA1 : 0xA2) + index) : kMoreGlyphs[index - kLatinGlyphs];
+        }
 
         std::mutex g_publishMutex;                       // guards g_current only (pointer copy)
         std::shared_ptr<const LabelSet> g_current;
@@ -86,6 +97,18 @@ namespace MenuLabels
         }
     }
 
+    std::uint16_t GlyphLabel(wchar_t ch)
+    {
+        int index = -1;
+        if (ch >= 0x21 && ch <= 0x7E)
+            index = ch - 0x21;
+        else if (ch >= 0xA1 && ch <= 0xFF && ch != 0xAD)
+            index = kAsciiGlyphs + ch - (ch < 0xAD ? 0xA1 : 0xA2);
+        else if (const wchar_t* const more = ch != 0 ? std::wcschr(kMoreGlyphs, ch) : nullptr)
+            index = kAsciiGlyphs + kLatinGlyphs + static_cast<int>(more - kMoreGlyphs);
+        return index < 0 ? kNoLabel : static_cast<std::uint16_t>(kFirstGlyph + index);
+    }
+
     float ScaleForHeight(std::uint32_t height)
     {
         const float s = static_cast<float>(height) / 1080.0f;
@@ -111,10 +134,8 @@ namespace MenuLabels
 
     std::wstring LabelText(LabelId id, std::uint32_t openVk)
     {
-        if (id >= kGlyph0 && id < kLabelCount)
-            return std::wstring(1, static_cast<wchar_t>(L'0' + (id - kGlyph0)));
-        if (id >= kGlyphA && id < kGlyph0)
-            return std::wstring(1, static_cast<wchar_t>(L'a' + (id - kGlyphA)));
+        if (id >= kFirstGlyph && id < kLabelCount)
+            return std::wstring(1, GlyphChar(id - kFirstGlyph));
         switch (id)
         {
         case kTitle: return L"Automatisch sammeln";
@@ -148,13 +169,15 @@ namespace MenuLabels
         case kFooterToggle: return L"Leertaste Ein/Aus";
         case kFooterTabExclusions: return L"Tab Ausschl\u00FCsse";
         case kFooterTabSwitches: return L"Tab Schalter";
+        case kFooterExclude: return L"Enter Ausschlie\u00DFen";
+        case kFooterAllow: return L"Enter Erlauben";
+        case kFooterReset: return L"Enter Zur\u00FCcksetzen";
         case kFooterNumSelect: return L"Num 8/2 Ausw\u00E4hlen";
         case kFooterNumToggle: return L"Num 5 Ein/Aus";
         case kNoticeUpdateMinimap: return L"Bitte Minimap Plus aktualisieren";
         case kTabSwitches: return L"Schalter";
         case kTabExclusions: return L"Ausschl\u00FCsse";
         case kSearchHint: return L"Gegenstand suchen";
-        case kExclusionsPending: return L"In dieser Version noch ohne Liste";
         default: return L"";
         }
     }
@@ -165,12 +188,10 @@ namespace MenuLabels
             return kFontTitle;
         if (id >= kRowLabel0 && id <= kRowLabel3)
             return kFontRow;
-        if (id >= kRowSub0 && id <= kRowSub3)
+        if ((id >= kRowSub0 && id <= kRowSub3) || id == kSearchHint || id >= kFirstGlyph)
             return kFontSub;
         if ((id >= kStateOn && id <= kStateListPaused) || id == kTabSwitches || id == kTabExclusions)
             return kFontState;
-        if (id == kSearchHint || id >= kGlyphA)
-            return kFontRow;
         return kFontSmall;                               // mode line, notice and footer
     }
 
