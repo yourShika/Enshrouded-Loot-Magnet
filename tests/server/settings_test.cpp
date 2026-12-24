@@ -213,7 +213,6 @@ namespace
         }
     }
 
-    // The files of the contract: the good one is accepted, of the bad ones never the bad part.
     // The example files for administrators without the launcher: the reader must take them as they are.
     void TestGuides()
     {
@@ -232,6 +231,7 @@ namespace
         }
     }
 
+    // The files of the contract: the good one is accepted, of the bad ones never the bad part.
     void TestExamples(const std::wstring& folder)
     {
         const Parsed good = Parse(ReadAll(folder + L"\\loot_server_settings.json"));
