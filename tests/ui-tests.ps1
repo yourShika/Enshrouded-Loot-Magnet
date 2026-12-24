@@ -57,8 +57,10 @@ function Invoke-Checked([string]$what, [string]$exe, [string[]]$arguments) {
 function Invoke-Compile([string]$target, [string[]]$sources, [string[]]$options = @(), [string[]]$link = @()) {
     $objects = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($target) + $(if ($target -like "*.dll") { "-dll" } else { "-exe" }))
     New-Item -ItemType Directory -Force $objects | Out-Null
+    # Two backslashes at the end of /Fo: with a space in the path PowerShell puts the argument in quotes,
+    # and a single one would escape the closing quote.
     $arguments = @("/nologo", "/O2", "/EHa", "/sdl", "/MD", "/W4", "/WX", "/permissive-", "/std:c++17", "/DNDEBUG", "/I", "src", "/I", "include") + $options +
-        @("/Fo$objects\", "/Fe$out\$target") + $sources + @("/link", "/INCREMENTAL:NO", "/OPT:REF", "user32.lib") + $link
+        @("/Fo$objects\\", "/Fe$out\$target") + $sources + @("/link", "/INCREMENTAL:NO", "/OPT:REF", "user32.lib") + $link
     Invoke-Checked "cl $target" "cl.exe" $arguments
 }
 
