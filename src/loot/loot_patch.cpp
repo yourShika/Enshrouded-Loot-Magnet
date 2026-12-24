@@ -196,7 +196,7 @@ namespace LootPatch
             SetMessage(message, messageSize, "assemble: plan entry or addresses missing");
             return false;
         }
-        if (withLoose && (!plan.Has(LootPlan::kFeatureLoose) || a.extRangeA == 0 || a.nearDecision == 0))
+        if (withLoose && (!plan.Has(LootPlan::kFeatureLoose) || a.extRangeA == 0 || a.hookN == 0))
         {
             SetMessage(message, messageSize, "assemble: loose-item plan or C targets missing");
             return false;
@@ -220,8 +220,8 @@ namespace LootPatch
         e.Seek(kCodePointers, 0x00);
         const std::uint64_t pExtRangeA = e.Here();
         e.U64(a.extRangeA);
-        const std::uint64_t pNearDecision = e.Here();
-        e.U64(a.nearDecision);
+        const std::uint64_t pHookN = e.Here();
+        e.U64(a.hookN);
 
         if (withLoose)
         {
@@ -293,23 +293,26 @@ namespace LootPatch
             e.JmpAbs(X + plan.hookBAfterGate);            // jmp 0x2F52CE
             out.stubBSize = static_cast<std::uint32_t>(e.Pos() - startB);
 
-            // ---- hook N (0x2F52E2): vanilla near test, or NearDecision(): 1 take, 0 skip, 2 vanilla ----
+            // ---- hook N (0x2F52E2): vanilla near test, or HookN(): 1 take, 0 skip, 2 vanilla. It is
+            // asked for every item while a player with rules is in a call, not only for extended ones. ----
             e.Seek(kCodeStubN);
             const std::size_t startN = e.Pos();
-            CmpExtByte(e, D);
+            e.Bytes({ 0x83, 0x3D });                      // cmp dword [rip+watched],0
+            e.Rel32(D + kDataWatched, 1);
+            e.Byte(0x00);
             const int toSlowN = e.Jcc(0x85);
             const int vanillaN = e.Label();
             e.Bytes({ 0x44, 0x0F, 0x2F, 0xE7 });          // comiss xmm12,xmm7
             e.JccAbs(0x86, X + plan.nearPull);            // jbe pull (0x2F5393)
             e.JmpAbs(X + plan.nearTake);                  // jmp take (0x2F52EC)
             e.Bind(toSlowN, e.Label());
-            e.Bytes({ 0x3B, 0x3D });                      // cmp edi,[rip+scratchId]
-            e.Rel32(D + kDataScratchId);
-            e.Bind(e.Jcc(0x85), vanillaN);                // jne vanilla
             EmitSave(e);
-            e.Bytes({ 0x8B, 0xCF });                      // mov ecx,edi
-            e.Bytes({ 0xFF, 0x15 });                      // call [rip+pNearDecision]
-            e.Rel32(pNearDecision);
+            e.Bytes({ 0x48, 0x8B, 0x0B });                // mov rcx,[rbx]        (record)
+            e.Bytes({ 0x48, 0x8B, 0x93, 0x98, 0x00, 0x00, 0x00 }); // mov rdx,[rbx+98h] (entity)
+            e.Bytes({ 0x44, 0x8B, 0xC7 });                // mov r8d,edi           (entity id)
+            e.Bytes({ 0x0F, 0x28, 0xDF });                // movaps xmm3,xmm7      (distance)
+            e.Bytes({ 0xFF, 0x15 });                      // call [rip+pHookN]
+            e.Rel32(pHookN);
             e.Bytes({ 0x89, 0x43, 0x40 });                // mov [rbx+40h],eax
             EmitRestore(e);
             e.Bytes({ 0x83, 0x3C, 0x24, 0x01 });          // cmp dword [rsp],1
@@ -318,11 +321,48 @@ namespace LootPatch
             e.JccAbs(0x82, skip);                         // jb skip (0)
             e.Bind(e.Jmp(), vanillaN);                    // jmp vanilla (2)
             out.stubNSize = static_cast<std::uint32_t>(e.Pos() - startN);
+
+            // ---- canTake (0x2C5341): the amount that is compared with what doesn't fit. In a call of
+            // a thread in wholeOnly it is 1 when only a part fits, so "some doesn't fit" refuses too.
+            // Flags are free here: the next instruction sets them. ----
+            if (plan.partialSite)
+            {
+                const LootPlan::Site& site = plan.extras[LootPlan::kExtraPartial];
+                e.Seek(kCodeStubPartial);
+                const std::size_t startP = e.Pos();
+                for (int i = 0; i < site.length; ++i)         // movzx eax,word [rbx+10Eh]
+                    e.Byte(site.vanilla[i]);
+                e.Byte(0x51);                                 // push rcx
+                e.Bytes({ 0x39, 0x44, 0x24, 0x60 });          // cmp [rsp+60h],eax    (the caller's [rsp+58h])
+                const int nothingFits = e.Jcc(0x83);          // jae done             (also amount 0)
+                e.Bytes({ 0x83, 0x7C, 0x24, 0x60, 0x01 });    // cmp dword [rsp+60h],1
+                const int allFits = e.Jcc(0x82);              // jb done
+                e.Bytes({ 0x65, 0x8B, 0x0C, 0x25, 0x48, 0x00, 0x00, 0x00 }); // mov ecx,gs:[48h] (thread id)
+                int hit[kWatchSlots];
+                for (int i = 0; i < kWatchSlots; ++i)
+                {
+                    e.Bytes({ 0x3B, 0x0D });                  // cmp ecx,[rip+wholeOnly[i]]
+                    e.Rel32(D + kDataWholeOnly + 4 * i);
+                    hit[i] = e.Jcc(0x84);                     // je hit
+                }
+                const int done = e.Label();
+                e.Byte(0x59);                                 // pop rcx
+                e.JmpAbs(X + site.rva + site.length);
+                for (int fixup : hit)
+                    e.Bind(fixup, e.Label());
+                e.Bytes({ 0x89, 0x0D });                      // mov [rip+partial],ecx
+                e.Rel32(D + kDataPartial);
+                e.Bytes({ 0xB8, 0x01, 0x00, 0x00, 0x00 });    // mov eax,1
+                e.Bind(e.Jmp(), done);
+                e.Bind(nothingFits, done);
+                e.Bind(allFits, done);
+                out.stubPartialSize = static_cast<std::uint32_t>(e.Pos() - startP);
+            }
         }
         e.Seek(kCodeUsed);
         out.codeSize = static_cast<std::uint32_t>(e.Pos());
         if (!e.Ok() || out.stubASize > kCodeStubB - kCodeStubA || out.stubBSize > kCodeStubN - kCodeStubB ||
-            out.stubNSize > kCodeUsed - kCodeStubN)
+            out.stubNSize > kCodeStubPartial - kCodeStubN || out.stubPartialSize > kCodeUsed - kCodeStubPartial)
         {
             SetMessage(message, messageSize, e.RangeError() ? "assemble: rel32 out of range" : "assemble: stub overflow");
             return false;
@@ -376,6 +416,34 @@ namespace LootPatch
                     return false;
                 }
                 JmpRel32Patch(patch, X + site.rva, a.codePage + j.stub, site.writeLength, site.vanilla);
+            }
+            const std::uint32_t rayData[] = { kDataRayPlayer, kDataRayItem };
+            for (int i = 0; i < 2 && plan.raySites; ++i)
+            {
+                const LootPlan::Site& site = plan.extras[LootPlan::kExtraRayPlayer + i];
+                SitePatch& patch = out.extras[LootPlan::kExtraRayPlayer + i];
+                patch.rva = site.rva;
+                patch.length = 4;
+                const std::uint64_t after = X + site.rva + 4; // addss xmm,[rip+disp32]: disp is the last field
+                if (!Rel32Reachable(after, D + rayData[i]))
+                {
+                    SetMessage(message, messageSize, "assemble: data page not reachable from a ray site");
+                    return false;
+                }
+                const std::int32_t to = static_cast<std::int32_t>(static_cast<std::int64_t>((D + rayData[i]) - after));
+                std::memcpy(patch.bytes, &to, 4);
+                std::memcpy(patch.expected, site.vanilla, 4);
+            }
+            if (plan.partialSite)
+            {
+                const LootPlan::Site& site = plan.extras[LootPlan::kExtraPartial];
+                out.extras[LootPlan::kExtraPartial].rva = site.rva;
+                if (!Rel32Reachable(X + site.rva + 5, a.codePage + kCodeStubPartial))
+                {
+                    SetMessage(message, messageSize, "assemble: stub not reachable from canTake");
+                    return false;
+                }
+                JmpRel32Patch(out.extras[LootPlan::kExtraPartial], X + site.rva, a.codePage + kCodeStubPartial, site.writeLength, site.vanilla);
             }
             // The stubs jump back into the exe: every target must be reachable from the code page.
             const std::uint64_t targets[] = { plan.skipTarget, plan.hookAContinue, plan.hookBContinue, plan.hookBAfterGate,
@@ -840,8 +908,7 @@ namespace LootPatch
     int SiteRanges(const Assembled& assembled, std::uint64_t exeBase, bool withLoose, CodeRange* out, int capacity)
     {
         int n = 0;
-        auto add = [&](int site) {
-            const SitePatch& patch = assembled.sites[site];
+        auto add = [&](const SitePatch& patch) {
             if (n < capacity && patch.length != 0)
             {
                 out[n].address = exeBase + patch.rva;
@@ -850,9 +917,13 @@ namespace LootPatch
             }
         };
         if (withLoose)
+        {
             for (int site : kLooseOrder)
-                add(site);
-        add(LootPlan::kSiteEntry);
+                add(assembled.sites[site]);
+            for (const SitePatch& extra : assembled.extras)
+                add(extra);
+        }
+        add(assembled.sites[LootPlan::kSiteEntry]);
         return n;
     }
 
@@ -875,6 +946,16 @@ namespace LootPatch
             }
         }
         result.looseWritten = looseOk;
+        if (looseOk)
+        {
+            // Without rules in the data page they do what the game does, so half of a pair is harmless.
+            const auto write = [&](int extra) {
+                const SitePatch& patch = assembled.extras[extra];
+                return patch.length != 0 && WriteCode(exeBase + patch.rva, patch.bytes, patch.length, patch.expected, nullptr, 0);
+            };
+            result.rayWritten = write(LootPlan::kExtraRayPlayer) && write(LootPlan::kExtraRayItem);
+            result.partialWritten = write(LootPlan::kExtraPartial);
+        }
         const SitePatch& entry = assembled.sites[LootPlan::kSiteEntry];
         result.entryWritten = WriteCode(exeBase + entry.rva, entry.bytes, entry.length, entry.expected, nullptr, 0);
         if (!result.entryWritten)

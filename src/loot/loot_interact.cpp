@@ -656,7 +656,8 @@ namespace LootInteract
             player.loose.Clear();
             player.playerId = 0;
             player.sessionKey = 0;
-            player.lastExtTick = player.lastPassTick = 0;
+            player.lastExtTick = player.lastExtGameTick = player.lastPassTick = 0;
+            player.itemsWait = false;
             player.passSeq = player.passClock = player.lastPassMs = player.lastGameTick = player.chestTurn = 0;
         }
 

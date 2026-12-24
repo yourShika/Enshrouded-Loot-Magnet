@@ -205,6 +205,15 @@ namespace LootPlan
         constexpr const char* kPatPrompt = "48 8B 85 ?? ?? ?? ?? F6 40 34 80 ?? ?? 48 8B 8D ?? ?? ?? ?? B2 12 E8";
         constexpr std::uint32_t kPromptSite = 0x0B;
 
+        // The heights of the sight ray over the player (addss xmm1) and the item (addss xmm4, 0x30 on).
+        constexpr const char* kPatRay = "F3 0F 58 0D ?? ?? ?? ?? F3 48 0F 2A 5D ?? 0F 57 F6 F3 41 0F 59 EA";
+        constexpr std::uint32_t kRayItem = 0x30;
+        constexpr float kRayOffset = 0.25f;
+
+        // canTake: movzx eax,[rbx+10Eh]; cmp [rsp+58h],eax; jae (some of it doesn't fit).
+        constexpr const char* kPatPartial = "0F B7 83 0E 01 00 00 39 44 24 58 73";
+        constexpr std::uint8_t kPartialLength = 7;
+
         // 0x2C32C0 (AutolootCoop a130): AcceptOfferedInteractionEvent allocator.
         constexpr const char* kPatAccept =
             "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 E8 ?? ?? ?? ?? 48 8B CF 0F B7 D8 E8 ?? ?? ?? ?? 44 0F B7 CB "
@@ -654,6 +663,44 @@ namespace LootPlan
             return FindOne(image, magnet, kMagnetScan, pattern, rva) == 1 && MinimapImage::FunctionRootRva(image, rva) == magnet;
         }
 
+        // Between hooks A and B: addss with the same 0.25 for both ends of the ray.
+        bool ResolveRaySites(const ImageView& image, Plan& plan)
+        {
+            std::uint64_t rva = 0, player = 0, item = 0;
+            float value = 0.0f;
+            if (!FindInMagnet(image, plan.magnet, kPatRay, rva) || rva <= plan.sites[kSiteHookA].rva ||
+                rva + kRayItem + 8 > plan.sites[kSiteHookB].rva)
+                return false;
+            const std::uint8_t* second = image.At(rva + kRayItem, 4);
+            if (second == nullptr || second[0] != 0xF3 || second[1] != 0x0F || second[2] != 0x58 || second[3] != 0x25 ||
+                !RipTarget(image, rva + 4, rva + 8, player) || !RipTarget(image, rva + kRayItem + 4, rva + kRayItem + 8, item) ||
+                player != item || !ReadFloatAt(image, player, value) || value != kRayOffset)
+                return false;
+            plan.rayConstant = player;
+            const std::uint64_t sites[] = { rva + 4, rva + kRayItem + 4 };
+            for (int i = 0; i < 2; ++i)
+            {
+                Site& site = plan.extras[kExtraRayPlayer + i];
+                CopySite(image, site, sites[i], 4);
+                site.writeLength = 4;
+                site.functionRoot = plan.magnet;
+            }
+            return true;
+        }
+
+        bool ResolvePartialSite(const ImageView& image, std::uint64_t textStart, std::size_t textSize, Plan& plan)
+        {
+            std::uint64_t rva = 0;
+            if (FindOne(image, textStart, textSize, kPatPartial, rva) != 1 || plan.helpers[kHelperCanTake] == 0 ||
+                MinimapImage::FunctionRootRva(image, rva) != plan.helpers[kHelperCanTake])
+                return false;
+            Site& site = plan.extras[kExtraPartial];
+            CopySite(image, site, rva, kPartialLength);
+            site.writeLength = kPartialLength;
+            site.functionRoot = plan.helpers[kHelperCanTake];
+            return true;
+        }
+
         // Where the magnet reads what an entity picks up as. The two functions that the resolver
         // calls tell the accessors apart. None of this depends on hook A or B. nullptr = ok, else
         // what differs (then nothing is stored).
@@ -855,9 +902,9 @@ namespace LootPlan
                     static_cast<unsigned long long>(plan.magnet));
             return false;
         }
-        for (int i = 0; i < kSiteCount; ++i)
+        for (int i = 0; i < kSiteCount + kExtraCount; ++i)
         {
-            const Site& site = plan.sites[i];
+            const Site& site = i < kSiteCount ? plan.sites[i] : plan.extras[i - kSiteCount];
             if (site.rva == 0)
                 continue;
             const std::uint64_t root = FunctionRootInProcess(site.rva);
@@ -1721,6 +1768,12 @@ namespace LootPlan
             plan.failedFeatures |= kFeaturePass;
         if (plan.conflict)
             plan.okFeatures &= kFeatureEntry; // nothing may be installed next to another mod's patches
+
+        if (looseOk && !plan.conflict)
+        {
+            plan.raySites = ResolveRaySites(image, plan);
+            plan.partialSite = ResolvePartialSite(image, textStart, static_cast<std::size_t>(textSize), plan);
+        }
 
         for (int i = 0; i < kSiteCount; ++i)
             if (plan.sites[i].rva != 0)

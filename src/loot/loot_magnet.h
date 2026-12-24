@@ -167,6 +167,13 @@ namespace LootRuntime
     // finds it taken does only the game's own work.
     extern volatile LONG g_passOwner;
 
+    // LootEngine::Options as the hooks read them, and which extra sites are written.
+    extern std::atomic<std::uint32_t> g_filterGamePickup, g_protectStacks, g_shelfRays, g_fastSecondPhase;
+    extern std::atomic<std::uint32_t> g_raysInstalled, g_partialInstalled;
+    // Calls of a player with rules that found no room for them (more than kWatchSlots calls at once):
+    // the game's own pickup was not filtered in them.
+    extern std::atomic<std::uint32_t> g_watchFull;
+
     // The accessor, or 0 if it is missing (kept for the log). Inside the caller's guarded block.
     std::uint64_t KnownAccessor(const void* record, std::uint32_t offset, AccessorBit bit);
     // The rights of the player of this call, right now. Guarded: a fault turns off only this
@@ -186,9 +193,12 @@ namespace LootRuntime
         std::atomic<std::uint32_t> chestHit{ 0 }, lockedSkip{ 0 }, corpseHit{ 0 }, plantHit{ 0 }, cropRefused{ 0 };
         std::atomic<std::uint32_t> queryResults{ 0 }, budgetStops{ 0 };
         std::atomic<std::uint32_t> lockQueries{ 0 };   // RandomLootLock queries (only near an event)
-        std::atomic<std::uint32_t> dropsYielded{ 0 };  // host: DROP items nearer to another player, not extended
+        std::atomic<std::uint32_t> dropsYielded{ 0 };  // DROP items with another player near, not extended
         std::atomic<std::uint32_t> foreignOwned{ 0 };  // pass: offers owned by another player, left alone
         std::atomic<std::uint32_t> filtered{ 0 };      // loose items not extended because of a list
+        std::atomic<std::uint32_t> filteredGame{ 0 };  // the game's own pickup, stopped by a list
+        std::atomic<std::uint32_t> heldBack{ 0 };      // takes that wait for an earlier one (kTakeWaitMs)
+        std::atomic<std::uint32_t> callsUnidentified{ 0 }, callsMenuOpen{ 0 }, callsKeyHeld{ 0 }, callsWithRules{ 0 };
         std::atomic<std::uint32_t> rightsBlocked{ 0 }; // passes in which an entity got no event for lack of rights
         std::atomic<std::int64_t> lastPos[3]{};     // [record+0x28] of the last call with a policy
         std::atomic<std::uint32_t> lastPosTick{ 0 };
@@ -242,7 +252,19 @@ namespace LootRuntime
         kNoItemId,
         kCanTakeUnknown,     // data unreadable, missing, or amount 0 (always refused)
         kHookNReached,
+        kPartialRefused,     // only a part of the stack fits (Options::protectPartialStacks)
         kLooseOutcomes
+    };
+
+    // Why an item was left, for the log (CONTRACTS.md 10.4). The game leaves out items near a base
+    // before hook A: those are never seen here.
+    enum LooseReason : std::uint8_t
+    {
+        kReasonUnknown = 0,
+        kReasonOutOfRadius, kReasonVanillaOnly, kReasonRowOff, // only with debug logging
+        kReasonNoEditWorld, kReasonSightBlocked, kReasonInventoryFull, kReasonPartialStack, kReasonExcluded, kReasonListPaused,
+        kReasonUnreadable, kReasonCandidateCap, kReasonRepeatFilter, kReasonOtherPlayer,
+        kLooseReasons
     };
 
     // One try: an item extended in one magnet call. Values only, no pointers.
@@ -264,10 +286,16 @@ namespace LootRuntime
         std::uint8_t cls = 0;
         LooseOutcome outcome = kStoppedUnknown;
         std::uint8_t events = 0;   // loot events let through for this item so far
+        bool partial = false;      // canTake refused it only because a part doesn't fit
+        float height = 0.0f;       // above the player
+        std::uint8_t rays = 0;     // tries with other ray heights in this approach
+        LooseReason reason = kReasonUnknown;
+        bool laterTaken = false;   // the line of an item that was left before and is taken now
     };
+    LooseReason ReasonOf(const LooseTry& t);
     // Unreadable or missing data is no answer. With an empty list the item doesn't matter.
     LootFilter::Verdict CheckItem(const LootFilter::ItemFilter* filter, const LooseTry& t);
-    static_assert(kLooseOutcomes <= 8, "LooseCache::Entry::outcomes");
+    static_assert(kLooseOutcomes <= 16 && kLooseReasons <= 16, "LooseCache::Entry::outcomes and reasons");
     LooseOutcome OutcomeOf(const LooseTry& t, bool rightsTest);
     // Only such a result allows quick retries. Without an item id or amount, canTake would refuse it.
     inline bool ConfirmedSightBlock(const LooseTry& t)
@@ -293,7 +321,7 @@ namespace LootRuntime
     class LooseRing
     {
     public:
-        static constexpr std::uint32_t kSize = 16;
+        static constexpr std::uint32_t kSize = 32;
         void Push(const LooseTry& line);
         bool Pop(LooseTry& line);
         std::uint32_t Lost() const { return m_lost.load(std::memory_order_relaxed); }
@@ -304,7 +332,7 @@ namespace LootRuntime
     };
     extern LooseRing g_looseRing;
 
-    // Worker: at most kMax item lines per game session, and each item only once per world and outcome.
+    // Worker: at most kMax item lines per game session, and each item only once per world and outcome or reason.
     struct LooseLimit
     {
         static constexpr std::uint32_t kMax = 200;
@@ -312,6 +340,8 @@ namespace LootRuntime
         {
             std::uint32_t world, id;
             LooseOutcome outcome;
+            LooseReason reason;
+            bool laterTaken;
         };
         std::uint32_t count = 0;
         std::uint32_t skipped = 0;  // over the limit
@@ -365,6 +395,17 @@ namespace LootRuntime
     constexpr float kBandM[2] = { 3.5f, 2.0f };
     constexpr float kBandResetM = 4.0f;
     constexpr std::uint32_t kSightRecentMs = 1500;
+    // Options::shelfRays: heights of the sight ray over the player and the item. The game's own come
+    // first. After a confirmed sight block the others follow in turn; one that worked is kept.
+    constexpr float kRayPairs[3][2] = { { LootPatch::kRayVanilla, LootPatch::kRayVanilla }, { 0.05f, 0.05f }, { 0.6f, 0.1f } };
+    constexpr std::uint8_t kRayTries = 6;  // with other heights, per approach (until farther than kBandResetM)
+    constexpr float kRayMaxM = 3.0f;
+    // Options::protectPartialStacks. canTake sees the inventory as it is before the call, so two
+    // stacks that fit one by one could pass together, and the second would lose its rest. So one
+    // item per player and call, and the next one when the last is gone, at the latest after this time.
+    constexpr std::uint32_t kTakeWaitMs = 250;
+    constexpr std::uint32_t kHeldExtTicks = 3;  // game ticks to the next extended call while items wait
+    constexpr float kNearTakeM = 0.5f;          // closer than this the magnet takes an item, else it pulls it
 
     // 1024-entry open-addressing cache: one entry per item, until it is unseen for 60 s.
     class LooseCache
@@ -389,9 +430,13 @@ namespace LootRuntime
             std::uint8_t quick;        // quick retries left
             std::uint8_t sightBlocked; // the last result was a ConfirmedSightBlock
             std::uint8_t outcome;      // the last LooseOutcome
-            std::uint8_t outcomes;     // bits: had this outcome
-            std::uint8_t logged;       // bits: a line for this outcome went to the log
+            std::uint16_t outcomes;    // bits: had this outcome
+            std::uint16_t logged;      // bits: a line for this outcome went to the log
+            std::uint16_t reasons;     // bits: a line for this reason went to the log
+            std::uint8_t reason;       // the last one of them
             std::uint8_t noted;        // reported to g_seen
+            std::uint8_t rays;         // tries with other ray heights in this approach
+            std::uint8_t rayPair;      // heights of the last try (kRayPairs)
         };
 
         void Clear();
@@ -417,6 +462,8 @@ namespace LootRuntime
             bool newItem, log;
         };
         static Noted NoteOutcome(Entry& entry, const LooseTry& t);
+        // Which of kRayPairs the next try gets. Counts it.
+        static int NextRay(Entry& entry, float distance, std::uint32_t now);
         std::uint32_t LiveCount(std::uint32_t now) const;
         std::uint32_t evictions = 0;
 
@@ -484,9 +531,10 @@ namespace LootRuntime
         return conflictTick != 0 && TickAge(now, conflictTick) < kWorldConflictMs;
     }
 
-    // Drop attribution with several players (docs/loot-menu.md 2.1): a DROP item is extended only
-    // when it is nearer to the player of the call than to every other player seen in the last 2 s.
-    bool DropNearestToLocal(const std::int64_t* item, const std::int64_t* local, const std::int64_t (*others)[3], int otherCount);
+    // Nobody can tell who mined a DROP item, and distance proves nothing. With another player (seen in
+    // the last 2 s) this near to the item, it is left to the game.
+    constexpr double kOtherPlayerM = 15.0;
+    bool OtherPlayerNear(const std::int64_t* item, const std::int64_t (*others)[3], int otherCount);
 
     // Distance in metres between two int64 32.32 fixed-point positions.
     double FixedDistance(const std::int64_t* a, const std::int64_t* b);
@@ -506,4 +554,8 @@ namespace LootRuntime
 extern "C" void LootMagnetWrapper(void* record, std::uintptr_t gate);
 // distance = the magnet's own distance to the item (xmm7). Returns 0 when it is not extended.
 extern "C" float LootExtRangeA(void* record, void* entity, std::uint32_t id, float distance);
+// The extended item in the scratch slot: 1 take, 0 skip. Any other item: 2, the game's own rules.
 extern "C" int LootNearDecision(std::uint32_t id);
+// Hook N, for every item while a player with rules is in a call. For the game's own pickup too: 0 if
+// the player's list has the item, or if it has to wait (kTakeWaitMs).
+extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float distance);

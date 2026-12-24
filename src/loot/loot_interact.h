@@ -460,7 +460,9 @@ namespace LootInteract
         std::uint32_t playerId = 0;   // entity id, 0 = free
         std::uint64_t sessionKey = 0; // PlayerPolicy::sessionKey
         std::uint32_t lastUseMs = 0;
-        std::uint32_t lastExtTick = 0;
+        std::uint32_t lastExtTick = 0;     // the last extended call: real time and game tick
+        std::uint32_t lastExtGameTick = 0;
+        bool itemsWait = false;            // it held items back (LootRuntime::kTakeWaitMs)
         std::uint32_t lastPassTick = 0;
         std::uint32_t passSeq = 0;      // passes in this world, 0 = none yet
         std::uint32_t passClock = 0;

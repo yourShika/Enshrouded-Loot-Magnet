@@ -49,6 +49,15 @@ namespace LootPlan
 
     };
 
+    // Patched too, but not counted above: without one of them only its own function is off.
+    enum ExtraSiteId : int
+    {
+        kExtraRayPlayer = 0, // 0x2F51B8 (27410447), disp32 of addss xmm1,[0.25]: height of the sight ray at the player
+        kExtraRayItem,       // 0x2F51E8, disp32 of addss xmm4,[0.25]: ... and at the item
+        kExtraPartial,       // 0x2C5341, movzx eax,[rbx+10Eh] in canTake: the amount that is compared with what doesn't fit
+        kExtraCount
+    };
+
     struct Site
     {
         std::uint64_t rva = 0;
@@ -195,6 +204,10 @@ namespace LootPlan
         std::uint64_t hudFunction = 0;       // 0x2BB1F0 (root of the prompt site)
 
         Site sites[kSiteCount];
+        Site extras[kExtraCount];
+        bool raySites = false;               // both ray sites
+        bool partialSite = false;
+        std::uint64_t rayConstant = 0;       // 0x140295C (0.25, never edited)
         std::uint64_t helpers[kHelperTotal] = {};
 
         std::uint64_t skipTarget = 0;        // 0x2F56BA (A, B, N and the loop agree)

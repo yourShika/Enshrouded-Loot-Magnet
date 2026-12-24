@@ -240,6 +240,7 @@ namespace LootEngine
             auto* data = reinterpret_cast<LootPatch::StubData*>(g.dataPage);
             std::memset(data, 0, sizeof(*data));
             data->boxSize = 7.0f;
+            data->rayPlayer = data->rayItem = LootPatch::kRayVanilla;
             if (!MayWriteCode())
                 return kRetryLater;
             FillRuntime(plan, g.exeBase);
@@ -249,7 +250,7 @@ namespace LootEngine
             addresses.dataPage = g.dataPage;
             addresses.magnetWrapper = reinterpret_cast<std::uint64_t>(&LootMagnetWrapper);
             addresses.extRangeA = reinterpret_cast<std::uint64_t>(&LootExtRangeA);
-            addresses.nearDecision = reinterpret_cast<std::uint64_t>(&LootNearDecision);
+            addresses.hookN = reinterpret_cast<std::uint64_t>(&LootHookN);
 
             static LootPatch::Assembled assembled; // 4 KB+, keep it off the worker stack
             bool withLoose = plan.Has(LootPlan::kFeatureLoose) && !g.looseAssembleFailed;
@@ -276,8 +277,8 @@ namespace LootEngine
             // The jump sites overlap two instructions each: write them only with every other thread
             // suspended and none stopped between those instructions (docs/loot-menu.md 9.8). Nothing
             // between Freeze and Thaw may allocate, log or take a lock.
-            LootPatch::CodeRange ranges[LootPlan::kSitePatchedCount];
-            const int rangeCount = LootPatch::SiteRanges(assembled, g.exeBase, withLoose, ranges, LootPlan::kSitePatchedCount);
+            LootPatch::CodeRange ranges[LootPatch::kMaxRanges];
+            const int rangeCount = LootPatch::SiteRanges(assembled, g.exeBase, withLoose, ranges, LootPatch::kMaxRanges);
             static LootPatch::ThreadFreeze freeze;
             const LootPatch::FreezeStatus frozen = freeze.Freeze(ranges, rangeCount);
             if (frozen != LootPatch::kFreezeOk)
@@ -321,17 +322,22 @@ namespace LootEngine
             g.looseWritten = withLoose;
             g.promptOk = g_config.side == kClient && plan.Has(LootPlan::kFeaturePrompt) && plan.sites[LootPlan::kSitePrompt].rva != 0 && withLoose;
             g.promptByte = plan.sites[LootPlan::kSitePrompt].vanilla[0];
+            g_raysInstalled.store(written.rayWritten ? 1u : 0u);
+            g_partialInstalled.store(written.partialWritten ? 1u : 0u);
             g_looseInstalled.store(withLoose ? 1u : 0u);
+            if (withLoose && !written.partialWritten)
+                Log("stacks that fit only in part are not held back: the place in the inventory check was not found or differs");
             g_passEnabled.store(plan.Has(LootPlan::kFeaturePass) ? 1u : 0u);
             g_plantsAllowed.store(plan.Has(LootPlan::kFeaturePass) && LootInteract::kPlantsAllowed ? 1u : 0u);
             g.armed = true;
             Logf("armed | magnet=0x%llX call=0x%llX | stubs=0x%llX data=0x%llX | loose=%s pass=%s lock=%s prompt=%s body=%s roll=%s slots=%s "
-                 "placed=%s rights=%s rightsTest=%s",
+                 "placed=%s rights=%s rightsTest=%s partial=%s rays=%s",
                 static_cast<unsigned long long>(plan.magnet), static_cast<unsigned long long>(plan.magnetCallSite),
                 static_cast<unsigned long long>(g.codePage), static_cast<unsigned long long>(g.dataPage), withLoose ? "ok" : "off",
                 on(LootPlan::kFeaturePass), on(LootPlan::kFeatureLock), g_config.side == kServer ? "not applicable" : g.promptOk ? "ok" : "off",
                 on(LootPlan::kFeatureBody), on(LootPlan::kFeatureRoll), plan.slotLayout ? "ok" : "unknown", plan.sceneIds ? "ok" : "off",
-                plan.rightsHelper != 0 ? "ok" : "off", plan.rightsTest ? "ok" : "unknown");
+                plan.rightsHelper != 0 ? "ok" : "off", plan.rightsTest ? "ok" : "unknown",
+                written.partialWritten ? "ok" : "off", written.rayWritten ? "ok" : "off");
             Logf("world evidence | role=frame+0x%X | world changes=%s (tick +0x%X, sim +0x%X)", plan.frameRole,
                 plan.worldTracking ? "detected" : "not detected", plan.frameTick, plan.frameSim);
             return kArmed;
@@ -403,7 +409,8 @@ namespace LootEngine
             if (g_overlapSeen.load(std::memory_order_relaxed) != 0 && !g.overlapLogged)
             {
                 g.overlapLogged = true;
-                Log("two magnet calls ran at the same time: loose items are left to the game until it is restarted");
+                Log("two magnet calls ran at the same time: loose items are no longer collected from farther away until the "
+                    "game is restarted. The exclusion list still holds");
             }
         }
 
@@ -528,8 +535,18 @@ namespace LootEngine
             Log(text);
         }
 
+        // One line per loose item and reason why it was left.
+        void ItemLines()
+        {
+            char text[700];
+            LooseTry line;
+            for (std::uint32_t i = 0; i < LooseRing::kSize && g_looseRing.Pop(line); ++i)
+                if (g.looseLimit.Allow(line))
+                    Log(FormatLooseTry(line, text, sizeof(text)));
+        }
+
         // How far the extended loose items came: at most every 30 s, while the totals of this game
-        // session change, the lines for single items and then the totals (docs/loot-menu.md 5.2).
+        // session change (docs/loot-menu.md 5.2).
         void LooseLines(std::uint32_t now, bool force)
         {
             std::uint32_t totals[kLooseTotals];
@@ -541,10 +558,6 @@ namespace LootEngine
             g.lastLooseTick = now;
             std::memcpy(g.loggedLoose, totals, sizeof(totals));
             char text[700];
-            LooseTry line;
-            for (std::uint32_t i = 0; i < LooseRing::kSize && g_looseRing.Pop(line); ++i)
-                if (g.looseLimit.Allow(line))
-                    Logf("%s", FormatLooseTry(line, text, sizeof(text)));
             Logf("%s | item lines skipped=%u repeated=%u lost=%u%s", FormatLooseTotals(totals, text, sizeof(text)),
                 g.looseLimit.skipped, g.looseLimit.repeated, g_looseRing.Lost(), g_itemReadOff.load() != 0 ? " | item data off (fault)" : "");
         }
@@ -588,11 +601,14 @@ namespace LootEngine
             Log(text);
 
             Counters& c = g_counters;
-            Logf("debug | cls drop=%u ground=%u vanilla_only=%u | taken ext=%u repeat_skip=%u capped=%u filtered=%u | accept=%u loot=%u "
+            Logf("debug | cls drop=%u ground=%u vanilla_only=%u | taken ext=%u repeat_skip=%u capped=%u filtered=%u filtered_game=%u held_back=%u | calls with_rules=%u menu_open=%u "
+                 "player_unidentified=%u key_held=%u no_slot=%u | accept=%u loot=%u "
                  "alloc_failed=%u | chests hit=%u locked_skip=%u corpses hit=%u plants hit=%u crops_refused=%u | results=%u lock_queries=%u "
                  "budget_stops=%u foreign_owned=%u rights_blocked=%u | drops_yielded=%u | unknown_roles=%u lock_busy=%u",
                 c.clsDrop.exchange(0), c.clsGround.exchange(0), c.clsVanillaOnly.exchange(0), c.takenExt.exchange(0),
-                c.repeatSkipped.exchange(0), c.capped.exchange(0), c.filtered.exchange(0), c.accept.exchange(0), c.loot.exchange(0),
+                c.repeatSkipped.exchange(0), c.capped.exchange(0), c.filtered.exchange(0), c.filteredGame.exchange(0), c.heldBack.exchange(0),
+                c.callsWithRules.exchange(0), c.callsMenuOpen.exchange(0), c.callsUnidentified.exchange(0), c.callsKeyHeld.exchange(0),
+                g_watchFull.load(), c.accept.exchange(0), c.loot.exchange(0),
                 c.allocFailed.exchange(0), c.chestHit.exchange(0), c.lockedSkip.exchange(0), c.corpseHit.exchange(0),
                 c.plantHit.exchange(0), c.cropRefused.exchange(0), c.queryResults.exchange(0), c.lockQueries.exchange(0), c.budgetStops.exchange(0),
                 c.foreignOwned.exchange(0), c.rightsBlocked.exchange(0), c.dropsYielded.exchange(0), g_unknownRoles.load(), g_worldLockBusy.load());
@@ -638,7 +654,14 @@ namespace LootEngine
         return result;
     }
 
-    void SetOptions(const Options& options) { g.options = options; }
+    void SetOptions(const Options& options)
+    {
+        g.options = options;
+        g_filterGamePickup.store(options.filterGamePickup ? 1u : 0u, std::memory_order_relaxed);
+        g_protectStacks.store(options.protectPartialStacks ? 1u : 0u, std::memory_order_relaxed);
+        g_shelfRays.store(options.shelfRays ? 1u : 0u, std::memory_order_relaxed);
+        g_fastSecondPhase.store(options.fastSecondPhase ? 1u : 0u, std::memory_order_relaxed);
+    }
 
     void SetPassThrough(bool passThrough) { g_passThrough.store(passThrough ? 1u : 0u, std::memory_order_seq_cst); }
 
@@ -655,6 +678,7 @@ namespace LootEngine
         g.passThroughSeen = passThrough;
         AttemptLines();
         ActivityLines(nowMs, force);
+        ItemLines();
         LooseLines(nowMs, force);
         DebugLines(nowMs);
     }
