@@ -2561,6 +2561,14 @@ namespace
         const std::uint16_t randomChest = templateIndex("LootChest_Random_silver");
         CHECK(fixedChest != 0xFFFF && randomChest != 0xFFFF && LootTables::kTemplates[9].kind != LootTables::kKindChest, "templates");
 
+        // A body belongs to whoever sent the first event for it.
+        CHECK(record.ClaimBody(10, 3, false, 70, kMe) == kClaimOk && record.ClaimBody(10, 3, false, 71, kMe + 1) == kClaimHandled &&
+                record.ClaimBody(10, 3, true, 70, kMe + 1) == kClaimHandled && record.FindBody(10, 3)->accepts == 1 && record.FindBody(10, 3)->sentId == 70,
+            "no accept and no loot event for somebody else");
+        record.EndBody(10, 3, kMe + 1);
+        CHECK(record.FindBody(10, 3)->done == 0 && record.ClaimBody(10, 3, true, 70, kMe) == kClaimOk, "nor can he end it");
+        record.Clear();
+
         // Bodies: up to 3 accepts until the one loot event.
         record.Clear();
         CHECK(record.FindBody(10, 3) == nullptr && record.ClaimBody(10, 3, false, 70, kMe) == kClaimOk && record.ClaimBody(10, 3, false, 71, kMe) == kClaimOk &&
@@ -9959,21 +9967,35 @@ namespace
             play(100);
             CHECK(events[0] == 1 && events[1] == 0 && g_world.loots == 0, "case %d: the planned event is gone, and nobody else takes over", how);
         }
-        // The policy changes in the middle of a pass, right before the event.
+        // The policy changes in the middle of a pass. Question 1 is that of the call, question 2
+        // comes right before the event.
         {
             static int asked = 0;
             static int offAt = 0;
-            for (offAt = 1; offAt <= 3; ++offAt)
+            static int how = 0;
+            for (how = 0; how < 4; ++how)
             {
-                played(newBody(3), [](Wish&, Wish& b) { b.decision = LootCore::kVanilla; }, 2);
-                CHECK(g_world.accepts == 0, "not yet");
-                asked = 0;
-                g_policy = [](const LootCore::MagnetCall& call, LootCore::PlayerPolicy& out) {
-                    return call.playerId == kA && ++asked >= offAt ? LootCore::kVanilla : WishPolicy(call, out);
-                };
-                play(1); // the accept is due in this pass
-                CHECK(g_world.accepts == (offAt <= 2 ? 0 : 1), "off at question %d: %d accepts", offAt, g_world.accepts);
-                g_policy = &WishPolicy;
+                for (offAt = 2; offAt <= 3; ++offAt)
+                {
+                    played(newBody(3), [](Wish&, Wish& b) { b.decision = LootCore::kVanilla; }, 2);
+                    CHECK(g_world.accepts == 0, "not yet");
+                    asked = 0;
+                    g_policy = [](const LootCore::MagnetCall& call, LootCore::PlayerPolicy& out) {
+                        const LootCore::Decision decision = WishPolicy(call, out);
+                        if (call.playerId != kA || ++asked < offAt)
+                            return decision;
+                        if (how == 1)
+                            out.rows = LootCore::kGround;
+                        else if (how == 2)
+                            out.radius[2] = 2.0f;
+                        else if (how == 3)
+                            out.sessionKey = 0xAF;
+                        return how == 0 ? LootCore::kVanilla : decision;
+                    };
+                    play(1); // the accept is due in this pass
+                    CHECK(g_world.accepts == (offAt == 2 ? 0 : 1), "change %d at question %d: %d accepts", how, offAt, g_world.accepts);
+                    g_policy = &WishPolicy;
+                }
             }
         }
         // Two events per game tick for all together.
