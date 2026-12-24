@@ -154,8 +154,8 @@ namespace LootInteract
     struct Tracked
     {
         std::uint32_t id;
-        std::uint32_t firstSeenMs;
-        std::uint32_t limitMs;         // bodies: start of the 30 s
+        std::uint32_t firstSeenMs;     // info.at counts from here: changes only together with it
+        std::uint32_t limitMs;         // bodies, plants: start of the 30 s
         std::uint32_t lastLookMs;      // bodies: when it was last in reach
         std::uint32_t lastSeenMs;
         std::uint32_t lastActionMs;

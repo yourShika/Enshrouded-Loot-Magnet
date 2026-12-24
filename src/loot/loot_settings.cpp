@@ -188,7 +188,59 @@ namespace LootSettings
             return true;
         }
 
-        enum ValueType { kValueNone, kValueBool, kValueNumber, kValueString, kValueNull };
+        enum ValueType { kValueNone, kValueBool, kValueNumber, kValueString, kValueNull, kValueNested };
+
+        // Any value, also an object or array up to `depth` levels. None of our keys has one, but a
+        // later version or a tool may add a key that does.
+        bool SkipValue(Cursor& c, int depth)
+        {
+            if (c.Done())
+                return false;
+            const char open = *c.p;
+            if (open == '"')
+            {
+                char ignored[1];
+                return ParseString(c, ignored, sizeof(ignored));
+            }
+            if (open != '{' && open != '[')
+            {
+                double number = 0.0;
+                return MatchWord(c, "true") || MatchWord(c, "false") || MatchWord(c, "null") || ParseNumber(c, number);
+            }
+            if (depth == 0)
+                return false;
+            const char close = open == '{' ? '}' : ']';
+            ++c.p;
+            c.SkipSpace();
+            if (!c.Done() && *c.p == close)
+            {
+                ++c.p;
+                return true;
+            }
+            for (;;)
+            {
+                if (open == '{')
+                {
+                    char ignored[1];
+                    if (!ParseString(c, ignored, sizeof(ignored)))
+                        return false;
+                    c.SkipSpace();
+                    if (c.Done() || *c.p != ':')
+                        return false;
+                    ++c.p;
+                    c.SkipSpace();
+                }
+                if (!SkipValue(c, depth - 1))
+                    return false;
+                c.SkipSpace();
+                if (c.Done() || (*c.p != ',' && *c.p != close))
+                    return false;
+                if (*c.p++ == close)
+                    return true;
+                c.SkipSpace();
+            }
+        }
+        constexpr int kMaxNesting = 16;
 
         // One member of the flat object. value and valueEnd are the bytes of its value in the text.
         struct Member
@@ -201,8 +253,8 @@ namespace LootSettings
             const char* valueEnd = nullptr;
         };
 
-        // Calls visit for each member. close = the closing brace. False on any syntax error, nested
-        // objects and arrays included: this is a flat file.
+        // Calls visit for each member. close = the closing brace. False on any syntax error. Our own
+        // keys are flat; the value of any other key is skipped, whatever it is.
         template <class Visit>
         bool ScanMembers(const char* text, std::size_t length, const char*& close, Visit visit)
         {
@@ -240,6 +292,8 @@ namespace LootSettings
                     m.type = kValueString;
                 else if (ParseNumber(c, m.number))
                     m.type = kValueNumber;
+                else if (!c.Done() && (*c.p == '{' || *c.p == '[') && SkipValue(c, kMaxNesting))
+                    m.type = kValueNested;
                 else
                     return false;
                 m.valueEnd = c.p;
@@ -471,7 +525,11 @@ namespace LootSettings
                 switch (r)
                 {
                 case 0:
-                    if (!in.looseOk && !(in.passOk && in.plantsAllowed))
+                    // Without the key, the list does not hold for the game's own pickup. This row is the
+                    // place to say so, so its plants go off as well.
+                    if (!in.inputOk)
+                        reason = kReasonSiteFailed;
+                    else if (!in.looseOk && !(in.passOk && in.plantsAllowed))
                         reason = (!in.looseOk && in.passOk && !in.plantsAllowed) ? kReasonUnsafe : kReasonSiteFailed;
                     break;
                 case 1:

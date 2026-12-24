@@ -5587,6 +5587,32 @@ namespace
                     delay, ticks);
             }
         }
+        // The rights are gone for a moment, before or while the extra delay runs: it neither ends early nor starts again.
+        g_corpseDelayMs.store(3000);
+        for (int gone : { 0, 30, 90, 150 })
+            for (int back : { 3, 20, 400 })
+            {
+                e = Creature(kCreatureName, 307, 2);
+                e.setupTicks = 60;
+                StartWorld({ &e });
+                const std::uint32_t begin = g_world.tick;
+                while (g_world.accepts == 0 && g_world.tick - begin < 1000)
+                {
+                    const int t = static_cast<int>(g_world.tick - begin);
+                    g_rights.value = t >= gone && t < gone + back ? 0 : 0x3F;
+                    GameTick();
+                }
+                g_rights.value = 0x3F;
+                // The first ready look with the rights starts the delay; then 3 looks in a row, too.
+                const int ready = gone < 60 && gone + back > 60 ? gone + back : 60;
+                const int due = (std::max)(ready + 3000 * 3 / 50, gone < 240 && gone + back > 240 ? gone + back : 0);
+                const int accept = static_cast<int>(g_world.tick - begin);
+                CHECK(accept >= due - 2 && accept <= due + 5, "rights gone at tick %d for %d: accept in tick %d, want %d", gone, back, accept, due);
+                Play(2000);
+                const std::vector<AttemptLine> lines = TakeLines();
+                CHECK(lines.size() == 1 && lines[0].info.at[kAtAccept] - lines[0].info.at[kAtReady] >= 3000 && lines[0].info.at[kAtAccept] < 20000,
+                    "rights gone at tick %d for %d: the times in the line are in order", gone, back);
+            }
         g_corpseDelayMs.store(1000);
 
         // A component changes between the accept and the loot event.
@@ -6202,6 +6228,19 @@ namespace
                 Play(20000);
                 lines = TakeLines();
                 CHECK(g_world.accepts == 1 && untouched(false) && lines.size() == 1 && lines[0].info.end == kEndNotRolled, "kind %d, no proof of the roll: left", kind);
+                // The list gets its first item in the middle of the pass that sends the loot event.
+                static int asked;
+                fresh(kind, kOther);
+                e.rollFails = true;
+                LootIdentity::g_filter.store([] { return asked++ == 0 ? &g_emptyList : &list; });
+                for (int tick = 0; tick < 300; ++tick)
+                {
+                    asked = 0;
+                    GameTick();
+                }
+                LootIdentity::g_filter.store([] { return g_itemList; });
+                CHECK(g_world.accepts == 1 && untouched(false), "kind %d, first item on the list during the pass: no loot event without the proof", kind);
+                TakeLines();
             }
             // Something else is on the list.
             fresh(kind, kOther);
@@ -8969,10 +9008,26 @@ namespace
         CHECK(!r.malformed && back == defaults && r.unknownKeys == 0 && r.knownKeys == 17, "round trip (known %d)", r.knownKeys);
 
         Values v;
-        const char* edited = "{ \"ground_pickables\": true, \"corpse_radius_m\": 40, \"chest_radius_m\": 0.5, \"corpse_delay_s\": 2.25,"
-                             " \"future_key\": [1], \"debug_logging\": true }";
-        r = Parse(edited, std::strlen(edited), v);
-        CHECK(r.malformed, "nested array is not a flat settings file");
+        // A key of a later version may have any value. It is skipped, and a save keeps it.
+        for (const char* value : { "[1]", "{}", "[]", "[ ]", "{ \"a\": [1, 2.5e1, { \"b\": null }], \"mined_drops\": true }", "[\"]\", \"}\", \"a\\\"]\"]",
+                 "[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]" })
+        {
+            const std::string nested = std::string("{ \"mined_drops\": false, \"future_key\": ") + value + ", \"enemy_corpses\": false }";
+            Values off;
+            r = Parse(nested.c_str(), nested.size(), off);
+            CHECK(!r.malformed && r.unknownKeys == 1 && r.knownKeys == 2 && off.EnabledMask() == 0, "future_key %s: the rest counts (rows 0x%X)", value,
+                off.EnabledMask());
+            off.rows[3] = true;
+            const std::string merged = Merge(nested.data(), nested.size(), off);
+            Values again;
+            r = Parse(merged.data(), merged.size(), again);
+            CHECK(merged.find(std::string("\"future_key\": ") + value + ",") != std::string::npos && !r.malformed && again == off, "kept:\n%s", merged.c_str());
+        }
+        // One of ours with such a value: ignored, as with any wrong type.
+        const char* wrong = "{ \"mined_drops\": [false], \"debug_logging\": true }";
+        r = Parse(wrong, std::strlen(wrong), v);
+        CHECK(!r.malformed && v.rows[1] && v.debug && r.noteCount == 1, "mined_drops has the wrong type");
+        v = Values{};
         const char* edited2 = "{ \"ground_pickables\": true, \"corpse_radius_m\": 40, \"chest_radius_m\": 0.5, \"corpse_delay_s\": 2.25,"
                               " \"future_key\": \"x\", \"debug_logging\": true, \"mined_drops\": 3 }";
         r = Parse(edited2, std::strlen(edited2), v);
@@ -8985,7 +9040,9 @@ namespace
         CHECK(clampNote && r.noteCount == 3, "clamp notes (%zu)", r.noteCount);
 
         Values keep = v;
-        const char* bad[] = { "", "{", "{ \"a\": }", "{ \"ground_pickables\": true, }", "[1,2]", "{ \"x\": tru }", "{} junk" };
+        const char* bad[] = { "", "{", "{ \"a\": }", "{ \"ground_pickables\": true, }", "[1,2]", "{ \"x\": tru }", "{} junk",
+            "{ \"x\": [1 }", "{ \"x\": [1,] }", "{ \"x\": {1:2} }", "{ \"x\": { \"a\" 1 } }", "{ \"x\": { \"a\": 1, } }", "{ \"x\": [", "{ \"x\": {\"a\":",
+            "{ \"x\": [\"a] }", "{ \"x\": [[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]] }" };
         for (const char* b : bad)
         {
             Values w = keep;
@@ -9117,7 +9174,7 @@ namespace
         CHECK(same(readOld(after, oldResult), v) && !oldResult.malformed, "1.0.0 reads the merged file");
         CHECK(file.Save(v) && ReadText(path) == after, "a second save changes nothing");
         // Edge cases of the merge.
-        CHECK(Merge("{}", 2, v).size() > 100 && Merge("{ } x", 5, v).empty() && Merge("", 0, v).empty() && Merge("{ \"a\": [1] }", 12, v).empty(),
+        CHECK(Merge("{}", 2, v).size() > 100 && Merge("{ } x", 5, v).empty() && Merge("", 0, v).empty() && Merge("{ \"a\": [1 }", 11, v).empty(),
             "an empty object is filled, a malformed one is not touched");
         const std::string filled = Merge("{}", 2, v);
         CHECK(!(Parse(filled.data(), filled.size(), again)).malformed && again == v, "from an empty object:\n%s", filled.c_str());
@@ -9216,6 +9273,10 @@ namespace
         in.looseOk = false;
         s = ComputeRows(in);
         CHECK(s.available == 0xD && EmbervaleLoot::RowReason(s.reasons, 1) == EmbervaleLoot::kReasonSiteFailed, "loose failed: row 2 off, row 1 plants only");
+        in.inputOk = false;
+        s = ComputeRows(in);
+        CHECK(s.available == 0xC && s.reasons == 0x0022, "key not readable, so the list doesn't hold for the game's own pickup: row 1 says it");
+        in.inputOk = true;
         in.passOk = false;
         s = ComputeRows(in);
         CHECK(s.available == 0 && EmbervaleLoot::RowReason(s.reasons, 0) == EmbervaleLoot::kReasonSiteFailed, "loose + pass failed");
@@ -10536,6 +10597,48 @@ namespace
             CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly, "%g m, on the list since a moment", distance);
             g_gates.between = nullptr;
         }
+        // Switched off while the worker still says "go on": the game decides at once.
+        fresh(0.3f);
+        LootIdentity::g_active.store(false);
+        CHECK(!r.Call(true, true) && g_passThrough.load() == 0 && r.Taken() == kBoth, "not active: the game's own work, without any help of the worker");
+        LootIdentity::g_active.store(true);
+
+        // A fault ends the extension, not the list. Only when nobody knows about the key, the game decides.
+        static std::vector<std::string> said;
+        LootEngine::Config config;
+        config.policy = g_policy;
+        config.seen = LootRuntime::g_seen;
+        config.maxPlayers = g_maxPlayers;
+        config.eventsPerTick = static_cast<std::uint8_t>(g_eventsPerTick);
+        config.log = [](const char* line) { said.push_back(line); };
+        LootEngine::Status status;
+        LootEngine::Resolve(config, status);
+        const auto pumpSays = [&](const char* text) {
+            said.clear();
+            LootEngine::Pump(GetTickCount());
+            return std::any_of(said.begin(), said.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        };
+        static GateItem bad;
+        for (float distance : ways)
+        {
+            fresh(6.0f);
+            bad = r.Make(6.0f, kTwig);
+            bad.guid = reinterpret_cast<const std::uint8_t*>(0x10);
+            g_gates.items = { &bad };
+            CHECK(r.Call(true, true) && g_looseFaults.load() == 1, "a fault while classifying (%u)", g_looseFaults.load());
+            CHECK(pumpSays("The exclusion list still holds") == (distance == ways[0]), "one line");
+            fresh(distance);
+            autoCollect(true);
+            for (int n = 0; n < 2; ++n)
+                CHECK(!r.Call(true, true) && (r.Taken() & 1) == 0 && (n != 0 || r.Taken() == kTwigOnly), "%g m, after a fault: not extended, the list holds", distance);
+            g_looseFaults.store(0); // as after a restart
+            fresh(distance);
+            g_input.fault = true;
+            CHECK(!r.Call(true, true) && r.Taken() == kBoth && g_inputOff.load() == 1, "%g m, key not readable: it counts as held", distance);
+            CHECK(pumpSays("the exclusion list does NOT hold") == (distance == ways[0]), "one line says so");
+            g_inputOff.store(0);
+        }
+
         // Two calls at once: the inner one ends without taking the outer one's rules away.
         fresh(0.3f);
         static GateItem inner;
@@ -10666,6 +10769,12 @@ namespace
         // The key: what fits is taken, as in the game.
         const Outcome key = play(true, true, 0.3f, 16, 1);
         CHECK(key.inBag == 16 && key.lost == 24, "key held: the game's own rule (%d in the bag)", key.inBag);
+        // After a fault nothing is extended any more, but a stack still comes whole or not at all.
+        g_looseFaults.store(1);
+        LootEngine::Pump(GetTickCount());
+        const Outcome fault = play(true, false, 0.3f, 16, 1);
+        CHECK(fault.lost == 0 && fault.inBag == 0 && fault.onGround == kStack, "after a fault: the stack stays (%d in the bag)", fault.inBag);
+        g_looseFaults.store(0);
         // Somebody without rules: the same.
         g_gates.room = 16;
         static GateItem one;
@@ -11385,6 +11494,9 @@ namespace
         g_uiOpen.store(0);
         g_effective.store(0);
         CHECK(ask(p) == LootCore::kFilterOnly && p.filter == &g_emptyList, "all rows off: only the list");
+        LootIdentity::g_active.store(false);
+        CHECK(ask(p) == LootCore::kVanilla, "the loader switched the mod off");
+        LootIdentity::g_active.store(true);
         call.world = call.playerId = 0;
         g_localIdentity.store(0);
         CHECK(ask(p) == LootCore::kVanilla, "0 matches nobody");
@@ -11492,6 +11604,7 @@ int main(int argc, char** argv)
         std::printf("no exe copies given: a release run needs all seven; only --no-exe runs without them\n");
 
     LootRuntime::g_policy = &LootIdentity::ClientPolicy;
+    LootIdentity::g_active.store(true);
     LootIdentity::g_filter.store([] { return g_itemList; });
 
     TestTables();

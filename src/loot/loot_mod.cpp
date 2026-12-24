@@ -70,7 +70,6 @@ namespace
     bool g_workerLeaked = false;   // StopWorker timed out: the worker may still run (R2-5)
     bool g_pinned = false;
     bool g_passive = false;        // another copy runs: this one never does anything
-    std::atomic<bool> g_activeFlag{ false };
     bool g_isServer = false;
 
     void Log(const char* text)
@@ -493,15 +492,15 @@ namespace
             return;
         }
         LootSettings::ParseResult result;
-        if (w.file.Load(w.values, result))
+        if (!w.file.Load(w.values, result))
         {
-            if (result.malformed)
-            {
-                w.settingsMalformed = true;
-                Log("[Loot] settings: loot_settings.json malformed - keeping last values");
-            }
-            LogNotes(result);
+            Log("[Loot] settings: loot_settings.json could not be read - defaults in use");
+            return;
         }
+        w.settingsMalformed = result.malformed;
+        if (result.malformed)
+            Log("[Loot] settings: loot_settings.json malformed - defaults in use until it is repaired");
+        LogNotes(result);
     }
 
     void HotReload(Worker& w, std::uint32_t now)
@@ -739,7 +738,7 @@ namespace
 
     void UpdateRows(Worker& w)
     {
-        const bool active = g_activeFlag.load(std::memory_order_relaxed);
+        const bool active = LootIdentity::g_active.load(std::memory_order_relaxed);
         LootSettings::RowInputs in;
         in.armed = w.engine.armed;
         in.needsRestart = w.worldSeen; // arming waits for a game restart (CurrentArmGate)
@@ -752,6 +751,7 @@ namespace
         in.waiting = w.waiting;
         in.listPaused = w.listPaused;
         in.looseOk = w.engine.loose;
+        in.inputOk = g_inputOff.load(std::memory_order_relaxed) == 0;
         in.passOk = w.engine.pass;
         in.lockOk = w.engine.lock;
         in.bodyOk = w.engine.body;
@@ -813,7 +813,9 @@ namespace
             for (int r = 0; r < kRows; ++r)
                 if ((broken & (1u << r)) != 0)
                     n += std::snprintf(text + n, sizeof(text) - static_cast<std::size_t>(n), "%s %s", n > 23 ? "," : "", names[r]);
-            std::snprintf(text + n, sizeof(text) - static_cast<std::size_t>(n), ".");
+            const bool listHolds = g_looseInstalled.load(std::memory_order_relaxed) != 0 && g_inputOff.load(std::memory_order_relaxed) == 0;
+            std::snprintf(text + n, sizeof(text) - static_cast<std::size_t>(n), "%s",
+                listHolds ? "." : ". Das Spiel selbst hebt auch Ausgeschlossenes auf.");
         }
         else if (w.engine.overlapSeen)
             set(ESL_STATUS_LIMITED, "Lose Gegenstände werden bis zum nächsten Spielstart nur aus der Nähe eingesammelt.");
@@ -835,7 +837,7 @@ namespace
     void FormatStatus(Worker& w, char* out, std::size_t size)
     {
         int n = std::snprintf(out, size, "[Loot] status | build=%s exe=%llu | mode=%s%s |", w.buildId, w.exeSize, ModeName(w.mode),
-            g_activeFlag.load(std::memory_order_relaxed) ? "" : " (deactivated)");
+            LootIdentity::g_active.load(std::memory_order_relaxed) ? "" : " (deactivated)");
         for (int r = 0; r < kRows && n > 0 && static_cast<std::size_t>(n) < size; ++r)
         {
             const LONG reason = EmbervaleLoot::RowReason(w.reasons, r);
@@ -947,7 +949,7 @@ namespace
             LootUi::Tick(now);
             LootIdentity::g_uiOpen.store(LoadShared(&EmbervaleLoot::State().gameUiOpen) != 0 ? 1u : 0u, std::memory_order_relaxed);
             HotReload(w, now);
-            LootEngine::SetPassThrough(!g_activeFlag.load(std::memory_order_relaxed) || w.conflict);
+            LootEngine::SetPassThrough(!LootIdentity::g_active.load(std::memory_order_relaxed) || w.conflict);
             LootEngine::Pump(now);
             LootEngine::GetStatus(w.engine);
             if (w.engine.armed)
@@ -1078,7 +1080,7 @@ namespace
 
         void Unload(ModContext*) override
         {
-            g_activeFlag.store(false);
+            LootIdentity::g_active.store(false);
             StopWorker();
             loaded = false;
             Log("[Loot] unloaded (patches stay installed as pass-through)");
@@ -1089,7 +1091,7 @@ namespace
             active = true;
             if (g_passive)
                 return;
-            g_activeFlag.store(true);
+            LootIdentity::g_active.store(true);
             // Flags only: arming happened once (or waits for the main menu); nothing is re-written.
             if (loaded)
                 StartWorker(); // no-op while the worker runs; restarts after a leaked worker exited
@@ -1099,7 +1101,7 @@ namespace
         void Deactivate(ModContext*) override
         {
             active = false;
-            g_activeFlag.store(false);
+            LootIdentity::g_active.store(false);
             LootEngine::SetPassThrough(true); // the worker also restores the prompt byte within 50 ms
             Log("[Loot] deactivated");
         }

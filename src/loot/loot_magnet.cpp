@@ -1418,7 +1418,8 @@ namespace
                 ResetWorldTables(call.world);
             LootInteract::PlayerState* player =
                 decision == LootCore::kCollect ? LootInteract::FindPlayer(call.playerId, policy.sessionKey, call.nowMs) : nullptr;
-            extended = player != nullptr && watch != nullptr && g_overlapSeen.load(std::memory_order_relaxed) == 0 && BeginExtendedCall(call, policy, *player, data);
+            extended = player != nullptr && watch != nullptr && g_overlapSeen.load(std::memory_order_relaxed) == 0 &&
+                g_looseFaults.load(std::memory_order_relaxed) == 0 && BeginExtendedCall(call, policy, *player, data);
             if (!extended)
                 Disown();
         }

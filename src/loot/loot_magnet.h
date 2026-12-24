@@ -135,7 +135,7 @@ namespace LootRuntime
 
     // Published by the worker, read by the hooks (single stores, relaxed loads).
     extern std::atomic<std::uint32_t> g_passThrough;    // every hook does only the game's own work
-    extern std::atomic<std::uint32_t> g_looseInstalled; // box + A/B/N patched
+    extern std::atomic<std::uint32_t> g_looseInstalled; // box + A/B/N patched; stays 1, also when nothing is extended any more
     extern std::atomic<std::uint32_t> g_passEnabled;    // interact pass may run (feature ok)
     extern std::atomic<std::uint32_t> g_plantsAllowed;  // plant part of row 1
     extern std::atomic<std::uint32_t> g_debug;
@@ -150,7 +150,7 @@ namespace LootRuntime
     extern std::atomic<std::uint32_t> g_unknownRoles;      // calls with another role: vanilla, no evidence
     extern std::atomic<std::uint32_t> g_worldLockBusy;     // server calls that could not be recorded: vanilla
     extern std::atomic<std::uint32_t> g_entryFaults;     // SEH faults in the wrapper's own reads (all rows off)
-    extern std::atomic<std::uint32_t> g_looseFaults;     // SEH faults in hook A classification (rows 1/2 loose part off)
+    extern std::atomic<std::uint32_t> g_looseFaults;     // SEH faults in hook A classification: nothing is extended any more, the list holds
     extern std::atomic<std::uint32_t> g_passFaults;      // SEH faults in the interact pass (pass rows off)
     extern std::atomic<std::uint32_t> g_passLatchedOff;  // 1 after any pass fault; never cleared (R2-3)
     extern std::atomic<std::uint32_t> g_lockQueryOff;    // 1 after a fault in the RandomLootLock query (row 4 off); never cleared
@@ -158,7 +158,7 @@ namespace LootRuntime
     extern std::atomic<std::uint32_t> g_rightsSeen;      // last read of our rights in this world: 0 = none yet, kRightsKnown | value, kRightsUnknown
     constexpr std::uint32_t kRightsKnown = 0x100, kRightsUnknown = 0x200;
     extern std::atomic<std::uint32_t> g_missingAccessors; // AccessorBit: was null when it was needed
-    extern std::atomic<std::uint32_t> g_inputOff;        // 1 after a fault in ReadInput (no extension); never cleared
+    extern std::atomic<std::uint32_t> g_inputOff;        // 1 after a fault in ReadInput: the key counts as held, so no extension and no list; never cleared
     extern std::atomic<std::uint32_t> g_overlapSeen;     // 1 = two magnet calls ran at once: nothing is extended any more
     extern std::atomic<std::uint32_t> g_skippedSources;  // corpses, chests and plants left alone because of a list
     extern std::atomic<std::uint32_t> g_itemReadOff;     // 1 after a fault in ReadItem (log data, quick retries); never cleared

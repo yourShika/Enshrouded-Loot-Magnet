@@ -73,6 +73,9 @@ namespace LootIdentity
     {
         return world == 0 || playerId == 0 ? 0 : (static_cast<std::uint64_t>(world) << 32) | playerId;
     }
+    // Activate, Deactivate and Unload store it, never the worker. So Deactivate holds at once, whatever
+    // a worker round that runs right now still publishes. False: kVanilla for everybody.
+    extern std::atomic<bool> g_active;
     extern std::atomic<std::uint32_t> g_effective;      // effective row bits
     extern std::atomic<std::uint32_t> g_uiOpen;         // world map or another window with a pointer
     extern std::atomic<float> g_groundRadius, g_dropsRadius, g_corpseRadius, g_chestRadius;

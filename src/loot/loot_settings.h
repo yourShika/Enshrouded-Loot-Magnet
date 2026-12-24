@@ -117,6 +117,7 @@ namespace LootSettings
         bool localUnidentified = false;// server world, local player not proven
         bool waiting = false;          // nothing is simulated right now (hint only)
         bool looseOk = false;          // box + A/B/N installed and fault free
+        bool inputOk = true;           // the interact key could always be read
         bool passOk = false;           // queries/events resolved and fault free
         bool lockOk = false;           // InteractionLock offsets resolved
         bool bodyOk = false;           // the checks before every event for a body resolved (row 3)

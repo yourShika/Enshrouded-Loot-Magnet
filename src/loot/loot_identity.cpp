@@ -8,6 +8,7 @@
 namespace LootIdentity
 {
     std::atomic<std::uint64_t> g_localIdentity{ 0 };
+    std::atomic<bool> g_active{ false };
     std::atomic<std::uint32_t> g_effective{ 0 };
     std::atomic<std::uint32_t> g_uiOpen{ 0 };
     std::atomic<float> g_groundRadius{ 8.0f }, g_dropsRadius{ 8.0f }, g_corpseRadius{ 6.0f }, g_chestRadius{ 4.0f };
@@ -193,7 +194,7 @@ namespace LootIdentity
     LootCore::Decision ClientPolicy(const LootCore::MagnetCall& call, LootCore::PlayerPolicy& out)
     {
         const std::uint64_t identity = PackIdentity(call.world, call.playerId);
-        if (identity == 0 || g_localIdentity.load(std::memory_order_relaxed) != identity)
+        if (!g_active.load(std::memory_order_relaxed) || identity == 0 || g_localIdentity.load(std::memory_order_relaxed) != identity)
             return LootCore::kVanilla;
         out.sessionKey = identity;
         out.rows = g_uiOpen.load(std::memory_order_relaxed) != 0 ? 0 : g_effective.load(std::memory_order_relaxed);

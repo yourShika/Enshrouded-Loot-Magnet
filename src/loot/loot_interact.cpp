@@ -209,7 +209,7 @@ namespace LootInteract
                 if (!o.offerPresent)
                     return finish(kEndOfferGone); // plants without an offer are skipped
                 if (o.active2D == 0)
-                    return now - t.firstSeenMs >= kCorpseTotalMs ? finish(kEndTimeout) : Action{};
+                    return now - t.limitMs >= kCorpseTotalMs ? finish(kEndTimeout) : Action{};
                 return accept();
             }
             if (accepted)
@@ -1196,6 +1196,9 @@ namespace LootInteract
 
         std::uint32_t RowBitOf(Kind kind) { return 1u << RowOf(kind); }
 
+        // With an item on the list, a body gets no loot event before its content is known.
+        bool NeedRoll(const LootCore::PlayerPolicy& policy) { return LootFilter::Check(policy.filter, false, 0) == LootFilter::kUnreadable; }
+
         // The player's rules right now, also after his own key press since the call began.
         bool StillAllowed(PassContext& c, Kind kind, double distance)
         {
@@ -1426,13 +1429,14 @@ namespace LootInteract
                 (t->wait == kWaitQueue ? t->info.queueMs : t->info.budgetMs) += c.stepMs;
             t->wait = kWaitNone;
             // The game may refuse this player's E: nothing, and no attempt is used up. Before the
-            // first accept, the waits start when the rights are there.
+            // first accept, the 30 s start when the rights are there. The other times go on, as
+            // when the player leaves and comes back.
             if (!MayLoot(c.rights))
             {
                 c.rightsBlocked = true;
                 t->passes = 0;
                 if (t->accepts == 0)
-                    t->firstSeenMs = t->limitMs = c.now;
+                    t->limitMs = c.now;
                 return;
             }
 
@@ -1488,6 +1492,10 @@ namespace LootInteract
             Tracked& t = *candidate.tracked;
             const Kind kind = static_cast<Kind>(t.kind);
             const bool allowed = StillAllowed(c, kind, candidate.distance);
+            // The list got its first item after Step: from the next pass on, Step asks for the roll.
+            if (allowed && candidate.action.type == kActLoot && (kind == kKindCorpse || kind == kKindCreature) &&
+                candidate.after.info.at[kAtRoll] == 0 && NeedRoll(c.policy))
+                return;
             const LootFilter::Verdict verdict = allowed ? CheckSource(c, candidate.entity, t) : LootFilter::kListPaused;
             if (verdict == LootFilter::kListPaused)
                 return; // not now, and no attempt is used up
@@ -1654,7 +1662,7 @@ namespace LootInteract
             c.budget = c.budget < limit ? c.budget : limit;
         c.config.extraDelayMs = policy.extraCorpseDelayMs;
         c.config.fastSecondPhase = g_fastSecondPhase.load(std::memory_order_relaxed) != 0;
-        c.config.needRoll = LootFilter::Check(policy.filter, false, 0) == LootFilter::kUnreadable; // a list with items
+        c.config.needRoll = NeedRoll(policy);
 
         const bool plantsOn = (c.rows & kRowGroundBit) != 0 && c.plants;
         const bool corpsesOn = (c.rows & kRowCorpsesBit) != 0;

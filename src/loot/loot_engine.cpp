@@ -325,7 +325,9 @@ namespace LootEngine
             g_raysInstalled.store(written.rayWritten ? 1u : 0u);
             g_partialInstalled.store(written.partialWritten ? 1u : 0u);
             g_looseInstalled.store(withLoose ? 1u : 0u);
-            if (withLoose && !written.partialWritten)
+            if (!withLoose)
+                Log("the exclusion list does NOT hold for what the game itself picks up");
+            else if (!written.partialWritten)
                 Log("stacks that fit only in part are not held back: the place in the inventory check was not found or differs");
             g_passEnabled.store(plan.Has(LootPlan::kFeaturePass) ? 1u : 0u);
             g_plantsAllowed.store(plan.Has(LootPlan::kFeaturePass) && LootInteract::kPlantsAllowed ? 1u : 0u);
@@ -373,11 +375,11 @@ namespace LootEngine
             }
             if (loose != 0 && !g.looseFaulted)
             {
-                // Fail closed: the wrapper stops extending at once (stubs pass through, box back to 7 m,
-                // the prompt is restored by UpdatePrompt). Row 1 keeps only its plant part.
+                // The wrapper extends nothing after the first fault, and UpdatePrompt restores the
+                // prompt. Row 1 keeps only its plant part. The hooks stay for the game's own pickup.
                 g.looseFaulted = true;
-                g_looseInstalled.store(0, std::memory_order_relaxed);
-                Log("disabled rows ground_pickables,mined_drops (loose items; wild plants stay): access fault while classifying a loose item");
+                Log("disabled rows ground_pickables,mined_drops (loose items; wild plants stay): access fault while classifying a loose item. "
+                    "The exclusion list still holds");
             }
             if (pass != 0 && !g.passFaulted)
             {
@@ -404,7 +406,8 @@ namespace LootEngine
             if (g_inputOff.load(std::memory_order_relaxed) != 0 && !g.inputFaulted)
             {
                 g.inputFaulted = true;
-                Log("disabled rows ground_pickables,mined_drops (loose items; wild plants stay): access fault while reading the interact key");
+                Log("disabled rows ground_pickables,mined_drops: access fault while reading the interact key. Until the game is restarted, "
+                    "the exclusion list does NOT hold for what the game itself picks up");
             }
             if (g_overlapSeen.load(std::memory_order_relaxed) != 0 && !g.overlapLogged)
             {
@@ -666,9 +669,9 @@ namespace LootEngine
 
     void Pump(std::uint32_t nowMs)
     {
+        CheckFaults();
         if (!g.armed)
             return;
-        CheckFaults();
         RightsLines(nowMs);
         UpdatePrompt();
         // What is not written yet gets its line when the mod is switched off.
