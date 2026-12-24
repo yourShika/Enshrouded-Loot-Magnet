@@ -1,60 +1,60 @@
-# Enshrouded Loot Magnet v1.0.0
+# Enshrouded Loot Magnet v2.0.0
 
-First public release. Auto-loot for Enshrouded as a Shroudtopia mod (`mods\loot_mod\loot_mod.dll`)
-with four switches that you toggle in game with **F9**:
+The loot mod now stands alone, has an exclusion list and empties corpses without the old wait. It runs
+with [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also with the
+Enshrouded Modloader.
 
-| # | Row | Default |
-|---|---|---|
-| 1 | Everything loose on the ground, plus wild plants | off |
-| 2 | Only your own mined and chopped drops | on |
-| 3 | Loot defeated enemies | on |
-| 4 | Empty unlocked world chests and containers (allow-list, never your own storage) | off |
+**Not tested in the game yet.** The offline tests pass; everything below still needs a session in the game.
 
-It uses the game's own pickup and loot code, only for your player, and replaces AutolootCoop.
-Switches apply at once and are saved; radii and the corpse delay are in
-`mods\loot_mod\loot_settings.json`.
+## What is new
 
-## Requirements
+- **No minimap needed.** The mod draws its own menu (F9) and recognises your player itself. If you use
+  Enshrouded Minimap Plus, take 2.0.0 as well: 1.x still has a loot menu of its own.
+- **Exclusion list.** What is on it is not collected any more, neither from the ground nor out of corpses,
+  chests and plants, and not by the game's own automatic pickup. Pressing E always works.
+- **Corpses at once.** A corpse that is ready when you reach it is opened in the third game tick (before:
+  after 1 second). The nearest one goes first, and one that is not ready no longer holds up the others.
+  In the offline simulation, 30 corpses at once took 0.9 s instead of 4.2 s.
+- **No half stacks.** A loose stack that does not fit completely stays on the ground. Before, the rest of it
+  could be lost.
+- **Loose items on shelves** (`shelf_rays`, off, trial): more tries to see an item behind an edge.
+- **Reasons in the log.** One line per corpse, chest and plant with all times, and one line per loose item
+  that was left, with the reason.
+- **Better with friends.** Mined drops are left when another player is within 15 m. While you hold E, loose
+  items follow only the game's own rules.
+- **Package for dedicated servers** (experimental): collects only for players that the admin has enabled at
+  their request.
 
-- Windows 10/11 x64, Enshrouded (Steam). **Tested build: 27234833.** Builds 27093864, 27063612
-  and 27054636 are covered by the offline plan tests.
-- The [Shroudtopia mod loader](https://github.com/s0t7x/shroudtopia/releases) (`winmm.dll` +
-  `shroudtopia.dll`), tested with Shroudtopia 0.1.1.
-- **Enshrouded Minimap Plus v1.0.0** (required: it draws the F9 menu and identifies your player;
-  without it the loot mod collects nothing).
-- Microsoft Visual C++ 2015-2022 Redistributable (x64).
-- AutolootCoop removed (both patch the same game code).
+## Changed settings
 
-## Install
+`corpse_delay_s` is only used by 1.0.0. The new `extra_corpse_delay_s` (default 0) counts only for enemies
+that die in front of you; a wait above 1 second is taken over once. All other settings stay. New:
+`filter_game_pickup`, `protect_partial_stacks`, `shelf_rays`, `fast_second_phase`.
 
-1. Quit Enshrouded.
-2. Install Enshrouded Minimap Plus v1.0.0, if you haven't yet.
-3. If you used AutolootCoop, move its files out of the game folder (see the README; move
-   `powrprof.dll` only if it is AutolootCoop's 32,768-byte plugin loader).
-4. Copy the `mods` folder from `Enshrouded-Loot-Magnet-v1.0.0.zip` into the Enshrouded folder
-   (the one with `enshrouded.exe`). You get `mods\loot_mod\loot_mod.dll`, `mod.json` and
-   `LICENSE-THIRD-PARTY.md`. `Enshrouded-Loot-Magnet-INSTALL.txt` and
-   `Enshrouded-Loot-Magnet-LICENSE.txt` in the zip root are documentation only.
-5. Start the game, enter a world and press **F9**.
+## Files
 
-Uninstall: delete `mods\loot_mod` while the game is closed. No game file is changed.
+| File | For |
+|---|---|
+| `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` | extract into the game folder |
+| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | install with the launcher of the Enshrouded Modloader |
+| `Enshrouded-Loot-Magnet-Server-v2.0.0-esl.zip` | the same for a dedicated server |
+
+Each zip has a German guide. The SHA-256 is in the `.sha256.txt` file next to it. Remove AutolootCoop first.
+
+## Going back to 1.0.0
+
+1.0.0 reads the same `loot_settings.json` and drops the new keys when it saves. It knows no exclusion list
+and needs Enshrouded Minimap Plus 1.0.0 again.
 
 ## Known limits
 
-- Only in your own world (solo, or as host, then only for you). No effect on someone else's
-  server or on a dedicated server; it doesn't run on a dedicated server.
-- In adventures the game removes the needed player rights, so no plants, bodies or chests are
-  looted there.
-- Each body, plant and chest gets one loot event; what doesn't fit stays there.
-- With a nearly full inventory, rows 1 and 2 can lose the rest of a partly taken stack (the
-  game does the same at close range). Keep slots free.
-- Row 2 can't see who mined an item; when hosting it takes drops nearer to you than to others.
-- Patches are written at game start; activating the mod after a world was loaded needs a
-  game restart.
-- After a game update, rows whose checks fail switch themselves off. Back up your world,
-  check the `[Loot] armed` line in `shroudtopia.log`, and test row by row.
-- Menu text is German only.
-
-## Checksums (SHA256)
-
-See the release assets; the values are also listed in the release description.
+- Corpses, chests and plants are taken as a whole: one excluded item in it, and everything stays.
+- While the list has entries, a corpse or chest is also left when the mod can't prove what is in it.
+- An item that is already flying to you when you exclude it still arrives. Until the mod has recognised your
+  player after loading, the game's own pickup is not filtered.
+- On someone else's server the mod has no effect. In adventures the game takes the needed rights away, so no
+  plants, corpses or chests are looted.
+- Row 2 can't see who mined an item.
+- Patches are written at game start; activating the mod after a world was loaded needs a game restart.
+- After a game update, rows whose checks fail switch themselves off. Back up your world and test row by row.
+- The menu text is German only.

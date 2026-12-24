@@ -8,7 +8,7 @@ an "x64 Native Tools Command Prompt for VS 2022" in the repository root:
 
 ```bat
 mkdir build\tests
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tests\loot_core_test.cpp tests\stubs\settings_v1.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp src\loot\loot_identity.cpp src\loot\loot_engine.cpp /Fe:build\tests\loot_core_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tests\loot_core_test.cpp tests\stubs\settings_v1.cpp tests\stubs\corpse_rules_v1.cpp src\loot\loot_plan.cpp src\loot\loot_magnet.cpp src\loot\loot_interact.cpp src\loot\loot_settings.cpp src\loot\loot_patch.cpp src\loot\loot_mode.cpp src\loot\loot_identity.cpp src\loot\loot_engine.cpp /Fe:build\tests\loot_core_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include /Fo:build\tests\ tools\plan_check.cpp src\loot\loot_plan.cpp /Fe:build\tests\plan_check.exe
 build\tests\loot_core_test.exe --no-exe
 build\tests\plan_check.exe "<Enshrouded folder>\enshrouded.exe"
@@ -17,14 +17,15 @@ build\tests\plan_check.exe "<Enshrouded folder>\enshrouded.exe"
 ## `loot_core_test`
 
 `docs/loot-menu.md` 2.7 and 9.x. Run it from the repository root: it reads
-`tools\lootdata\chest_components.tsv`.
+`tools\lootdata\chest_components.tsv` and `packaging\esl.settings.json`.
 
-**Without exe copies (`--no-exe`)**: about 53,000 checks in under a minute. It covers the
+**Without exe copies (`--no-exe`)**: about 70,000 checks in about a minute. It covers the
 GUID tables and the forbidden-name rules, the settings file (defaults, clamping, atomic
 write, hot reload, other people's keys, and what the parser of 1.0.0 reads from it), the
 toggle protocol with the menu, the row reasons, the mode machine (solo, host, remote client)
 and the local-player rule, the loose-item classifier, the corpse, plant and chest state
 machines, the interact key and the game's own option, two players with different rules, the
+exclusion list on every way, a nearly full bag, the settings page of the launcher, the
 stubs (golden bytes, and a machine-code harness that executes them, the stub of the own
 player included) and the frozen site write (`ThreadFreeze` with machine-code threads of the
 test process). It says that this run is not enough for a release.
@@ -54,9 +55,15 @@ The game files are not part of this repository and must never be committed: get 
 from your own Steam installation (Steam keeps only the current build, so older copies
 have to be saved before an update).
 
+The run also prints the **corpse simulation**: the same traces with the rules of 1.0.0, with
+the current ones and with `fast_second_phase`, with median, 95th percentile and maximum of the
+time in reach until the accept and the loot event. It fails if the current rules are slower,
+miss more bodies or send a second loot event.
+
 `tests/stubs/ui_stub.cpp` stands in for the menu while `src/menu/loot_ui.cpp` does not exist
 (`loot_mod.vcxproj` picks one of the two). `tests/stubs/settings_v1.*` is the settings parser
-as it was released in 1.0.0. Do not change it.
+as it was released in 1.0.0, `tests/stubs/corpse_rules_v1.*` are its rules for corpses. Do not
+change them.
 
 ## `plan_check`
 
@@ -81,5 +88,12 @@ affected rows off by itself; the messages say which check failed.
 names). `build-release.ps1` checks that the committed header is up to date.
 
 `tools/rebuild_lootdata.py` (with `tools/read_kfc_chunks.js`) rebuilds and checks the
-chest, pet and bait lists from the game's template data after a game update. It needs
+chest, pet and bait lists and the items of the wild plants from the game's template data after a
+game update. It needs
 decompressed chunks of the game's `enshrouded.kfc_resources`; see the header of the script.
+
+## `tools/version_check.cpp` and the other test scripts
+
+`build-release.ps1` also loads the finished `loot_mod.dll` with `version_check`, which starts
+nothing, and compares the version it reports with `assets\loot_mod\mod.json`. Then it runs every
+`tests\*-tests.ps1` (menu side, server).

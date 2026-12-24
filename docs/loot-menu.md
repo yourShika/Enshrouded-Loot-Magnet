@@ -21,7 +21,9 @@ them were internal notes and were not published. `docs/loot-install.md` is now t
 
 **Since 2.0.0 there is only one DLL.** The menu is part of this mod, and the shared-memory
 block (section 1.4) and its header are gone. Section 9.18 says what replaced them. The text
-before it describes 1.0.0 where it talks about two DLLs.
+before it describes 1.0.0 where it talks about two DLLs. Section 9.19 has the rules of 2.0.0 for
+corpses, loose items and the exclusion list; where the text before it says something else, 9.19 is
+right.
 
 This replaces AutolootCoop 1.6.0, which collects everything while you just walk
 around. The goal: four switches that work live in
@@ -3867,3 +3869,60 @@ Everything in 6.4 is still open, now on 27093864.
   8 KB). A save changes only our keys. A damaged file is kept once as `.bad`.
 
 Not tried in the game yet.
+
+### 9.19 Corpses, loose items and the exclusion list (2.0.0)
+
+**Corpses.** Measured in the logs of 1.0.0: more than a second of each wait was ours, not the game's.
+
+- Every pass with the three area queries still runs every 100 ms. In between, the bodies of the last
+  pass are looked at again by id, in every game tick (`RunPasses`, `LookAgain`). Without the game tick
+  counter there are only area passes.
+- `Step` accepts a body that was ready in 3 different game ticks. `extra_corpse_delay_s` counts only for
+  a body that was seen before it was ready, from its first ready look on. Leaving and coming back
+  restarts the 3 looks, never the wait.
+- The loot event follows 500 ms after the accept. With `fast_second_phase` it follows as soon as the
+  `RandomLootLock` proves the roll. The setting stays off until the time between the accept and the roll
+  is known from the game: `roll=` in the attempt line.
+- All targets of a pass are looked at first. Those that can act are sorted by distance, then by how long
+  they have been ready, and only they use up events. The last event of a pass is kept for a loot event
+  that is due.
+- 3 accepts at least 3 s apart and 30 s in total, then `gave_up`. Another attempt needs the player to
+  leave the radius for more than 300 ms. `HandledRecord` stays the only gate against a second take.
+- The clock is `QueryPerformanceCounter` (`g_clockUs`); a pass still adds at most 200 ms.
+
+Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
+
+| Trace | Accept, 1.0.0 | Accept, 2.0.0 | Loot event, 1.0.0 | Loot event, 2.0.0 |
+|---|---|---|---|---|
+| old corpse | 1050 / 1100 / 1100 | 83 / 133 / 133 | 1566 / 1616 / 1616 | 600 / 650 / 650 |
+| 10 at once | 1250 / 1484 / 1500 | 117 / 184 / 200 | 1766 / 2200 / 2216 | 634 / 700 / 716 |
+| 30 at once | 2250 / 3634 / 3700 | 200 / 333 / 366 | 2766 / 4150 / 4216 | 717 / 850 / 883 |
+
+**Exclusion list.** `LootFilter::Check` is the only decision.
+
+- Loose items: hook A asks before the candidate slot is used. Hook N asks for every item in every call of
+  our player while the key is not held, so the game's own pickup obeys the list as well
+  (`filter_game_pickup`), also with a menu open and with all rows off.
+- Corpses and chests: before the accept, and again right before the loot event over all 8 slots. With a
+  list, a body also needs the proof of the roll. What is left because of the list stays left for the
+  session, also if the list changes.
+- Plants have no slots. `kPlantItems` says what each of 247 wild plants can give: the items of its
+  `DefaultInventory` resource (type 0x3EB1BC48) and of its `RuntimePickupItem`. The two bones pickups have
+  another source and are not in it.
+
+**Partial stacks.** The game's `canTake` accepts a stack when a part of it fits, takes the part and removes
+the item. A stub behind the check (at 0x2C5341) refuses that for players with rules
+(`protect_partial_stacks`). One item is taken per call and player, the next one after it has arrived,
+because the bag does not count items that are still flying.
+
+**Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
+`shelf_rays` tries 0.05/0.05 and 0.6/0.1 m for an item that is only blocked by sight, at most 6 tries
+within 3 m. The two offsets are in our stub
+page and are the game's own values outside of a call of a player with rules, also after a fault.
+
+**Log.** `attempt ...` per corpse, chest and plant, `item ...` per loose item and reason. Then ` | ` and the
+old details. The engine knows no item names (`name=-`). What the game drops before our hook (near a base)
+can't be seen and has no line.
+
+Not tried in the game yet. Open there: the time until the roll, the shelf rays, and whether the rest of a
+stack is really lost without the guard.
