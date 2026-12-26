@@ -1,16 +1,16 @@
-Enshrouded Loot Magnet @VERSION@ - Paket für den Enshrouded Modloader
-================================================================
+Enshrouded Loot Magnet @VERSION@ - Paket für den ESL Loader
+=====================================================
 
 Was ist das?
-Der Mod sammelt für dich ein: loses Zeug vom Boden, selbst Abgebautes, die Beute
+Die Mod sammelt für dich ein: loses Zeug vom Boden, selbst Abgebautes, die Beute
 besiegter Gegner und den Inhalt von Truhen. Jede der vier Arten hat einen eigenen
-Schalter. Was du nicht haben willst, setzt du auf die Ausschlussliste.
-Er wirkt in deiner eigenen Welt, allein oder als Gastgeber, und nur für dich.
+Schalter. Was du nicht haben willst, setzt du auf die Liste „Nie einsammeln“.
+Sie wirkt in deiner eigenen Welt, allein oder als Gastgeber, und nur für dich.
 Mitspieler brauchen nichts zu installieren. Andere Mods sind nicht nötig.
 
 Du brauchst
-- Den Enshrouded Launcher und den Enshrouded Modloader. Den Modloader installierst
-  du zuerst, auf demselben Weg wie dieses Paket.
+- Das Programm ESL Loader ab Version 0.11.0:
+  https://github.com/yourShika/Enshrouded-Modloader
 - Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version. Meist schon
   vorhanden.
 
@@ -18,42 +18,47 @@ Installieren
 1. Enshrouded beenden.
 2. AutolootCoop entfernen, falls du es benutzt. Beide ändern dieselben Stellen im
    Spiel, zusammen laufen sie nicht.
-3. Den Enshrouded Launcher öffnen, "Paket installieren" wählen und diese Zip-Datei
-   auswählen. Nicht entpacken.
-4. Das Spiel im Launcher mit einem Profil starten, in dem der Mod an ist.
+3. ESL Loader öffnen und diese Zip-Datei in das Fenster ziehen. Nicht entpacken.
+4. Auf "Installieren" klicken, dann auf "Spielen".
 
-Hattest du Loot Magnet schon mit Shroudtopia? Der Launcher übernimmt deine
+Hattest du Loot Magnet schon mit Shroudtopia? ESL Loader übernimmt deine
 Einstellungen. Die alten Dateien bleiben liegen. Es darf immer nur eine Version laufen.
 
 Benutzen
 F9 öffnet und schließt das Menü. Pfeiltasten wählen, Leertaste schaltet um, Tab
 wechselt zur Seite "Ausschlüsse". Alles wirkt sofort und wird gespeichert.
 Zu Beginn sind an: "Nur selbst Abgebautes" und "Gegner automatisch plündern".
-Reichweiten und mehr stehen im Launcher unter "Einstellungen".
+Reichweiten und mehr stehen in ESL Loader bei der Mod unter "Einstellungen".
 
 Gut zu wissen
-- Der Test im Spiel ist für diese Version noch offen. Sichere vorher Welt und
-  Charakter.
+- Diese Version wurde mehrere Stunden allein gespielt. Das Ernten mit gehaltenem E
+  ist im Spiel nur kurz ausprobiert. Sichere vorher Welt und Charakter.
 - Liegt in einer Leiche, Truhe oder Pflanze etwas Ausgeschlossenes, bleibt sie ganz
   liegen. Mit E kannst du sie immer leeren.
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an.
-- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie
+- Bis die Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie
   gewohnt, auch Ausgeschlossenes.
 - Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, auch bei offenem Menü
-  oder offener Karte und wenn alle Schalter aus sind. Hältst du E, nimmt das Spiel, was
-  passt, und der Rest kann verloren gehen. Dasselbe gilt, bis der Mod nach dem Laden
-  deinen Spieler erkannt hat, und immer für Dinge, die das Spiel selbst zu dir fliegen
-  lässt.
-- Hältst du E gedrückt, gelten für lose Gegenstände nur die Regeln des Spiels.
-- Auf fremden Servern wirkt der Mod nicht.
+  oder offener Karte und wenn alle Schalter aus sind. Hältst du E, nimmt das Spiel bis
+  3,5 Meter, was passt, und der Rest kann verloren gehen. Dasselbe gilt, bis die Mod
+  nach dem Laden deinen Spieler erkannt hat, und immer für Dinge, die das Spiel selbst
+  zu dir fliegen lässt.
+- Ist "Alles vom Boden aufsammeln" an und hältst du E gedrückt, erntet die Mod auch
+  reife Feldpflanzen um dich herum, etwa Beerenbüsche und Pilze. Was noch wächst,
+  bleibt stehen, selbst gepflanzte Obstbäume auch.
+- Hältst du E gedrückt, sammelt die Mod weiter in deiner eingestellten Reichweite.
+  Dazu hebt das Spiel lose Gegenstände bis 3,5 Meter nach seinen eigenen Regeln auf,
+  auch Ausgeschlossenes.
+- Auf fremden Servern wirkt die Mod nicht.
 
 Entfernen
-Im Launcher beim Loot Magnet auf "Entfernen". Spieldateien werden nie verändert.
+In ESL Loader bei der Mod auf "…" und dann auf "Entfernen …". Spieldateien werden nie verändert.
 
 Probleme
-Der Launcher zeigt bei jedem Mod, ob er läuft und was sonst los ist.
+ESL Loader zeigt bei jeder Mod, ob sie läuft und was sonst los ist.
 Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
 
-Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: MIT (siehe
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: nur
+nicht-kommerzielle Nutzung (siehe
 LICENSE.txt), Teile von anderen: siehe THIRD-PARTY-NOTICES.md. Nutzung auf eigene
 Gefahr.

@@ -19,6 +19,8 @@ namespace LootInteract
         std::uint32_t g_lastAnyPassMs = 0;  // real time of the last pass, 0 = none in this world
         std::uint32_t g_budgetTick = 0;     // events sent in this game tick
         std::uint32_t g_budgetUsed = 0;
+        bool g_targetsWait = false; // since g_targetsWaitMs (real time), a target that is no crop got no event
+        std::uint32_t g_targetsWaitMs = 0;
 
         std::uint64_t PerformanceClockUs()
         {
@@ -75,7 +77,7 @@ namespace LootInteract
     }
 
     Kind Admit(const LootTables::TemplateEntry* entry, QuerySource source, std::uint32_t rows, bool plantsAllowed,
-        bool chestsAllowed, bool& cropRefused)
+        bool chestsAllowed, bool& cropRefused, bool harvest)
     {
         cropRefused = false;
         if (entry == nullptr)
@@ -92,9 +94,9 @@ namespace LootInteract
             // Only dead creatures: the game adds DisableColliderModeChanges on death.
             return (rows & LootRuntime::kRowCorpsesBit) != 0 && source == kFromDeadMarker ? kKindCreature : kKindNone;
         case LootTables::kKindPlant:
-            if ((entry->flags & LootTables::kFlagCrop) != 0)
+            if (IsCrop(entry) && !harvest)
             {
-                cropRefused = true; // player-planted crops are never touched
+                cropRefused = true; // planted crops: only while the player holds E
                 return kKindNone;
             }
             return (rows & LootRuntime::kRowGroundBit) != 0 && plantsAllowed &&
@@ -104,6 +106,11 @@ namespace LootInteract
         default:
             return kKindNone;
         }
+    }
+
+    bool IsCrop(const LootTables::TemplateEntry* entry)
+    {
+        return entry != nullptr && entry->kind == LootTables::kKindPlant && (entry->flags & LootTables::kFlagCrop) != 0;
     }
 
     bool MayLoot(const LootRuntime::Rights& rights)
@@ -157,6 +164,32 @@ namespace LootInteract
     {
         return (t.kind == kKindCorpse || t.kind == kKindCreature) && t.phase == kPhaseDone && t.loots == 0 &&
             (t.info.end == kEndTimeout || t.info.end == kEndNotAccepted);
+    }
+
+    bool OwnPress(Tracked& t, const Observation& o, std::uint32_t now, std::uint32_t playerId)
+    {
+        if (!o.offerPresent || o.owner != playerId)
+            return false;
+        if (t.ownSeen == 0 || t.ownId != o.acceptedId)
+        {
+            t.ownSeen = 1;
+            t.ownId = o.acceptedId;
+            t.ownMs = now;
+        }
+        return now - t.ownMs < kOwnPressMs;
+    }
+
+    bool HoldsKey(PlayerState& player, bool held, bool known, std::uint32_t now)
+    {
+        const std::uint32_t step = now - player.lastKeyMs;
+        player.lastKeyMs = now;
+        if (!held || !known)
+            player.keyHeldMs = 0;
+        else if (player.keyHeldMs == 0 || step >= kKeyGapMs)
+            player.keyHeldMs = 1;
+        else if (player.keyHeldMs < kHarvestHoldMs)
+            player.keyHeldMs += step < kMaxKeyStepMs ? step : kMaxKeyStepMs;
+        return player.keyHeldMs >= kHarvestHoldMs;
     }
 
     bool Return(Tracked& t, std::uint32_t now, bool missed)
@@ -303,6 +336,18 @@ namespace LootInteract
                 onDrop(t, kEndWorldChange);
         std::memset(m_slots, 0, sizeof(m_slots));
         m_sweep = 0;
+    }
+
+    const Tracked* TrackedTable::Find(std::uint32_t id, std::uint16_t tmpl, std::uint32_t now) const
+    {
+        const std::uint32_t start = Hash(id);
+        for (std::uint32_t i = 0; i < kProbes && id != 0; ++i)
+        {
+            const Tracked& t = m_slots[(start + i) & (kSize - 1)];
+            if (t.id == id && t.tmpl == tmpl && !Expired(t, now))
+                return &t;
+        }
+        return nullptr;
     }
 
     Tracked* TrackedTable::Touch(std::uint32_t id, Kind kind, std::uint16_t tmpl, std::uint32_t now, DropFn onDrop)
@@ -745,12 +790,14 @@ namespace LootInteract
         void ClearPlayer(PlayerState& player)
         {
             player.tracked.Clear(&LogDrop);
+            player.crops.Clear(nullptr);
+            player.cropsOpen = player.keyHeldMs = player.lastKeyMs = 0;
             player.results.Clear();
             player.loose.Clear();
             player.playerId = 0;
             player.sessionKey = 0;
             player.lastExtTick = player.lastExtGameTick = player.lastPassTick = 0;
-            player.itemsWait = false;
+            player.itemsWait = player.lastCallExt = false;
             player.passSeq = player.lastGameTick = player.chestTurn = player.bodies = 0;
             player.passClockUs = player.lastPassUs = 0;
         }
@@ -760,7 +807,10 @@ namespace LootInteract
         {
             for (PlayerState& player : g_players)
                 if (player.playerId != 0)
+                {
                     player.tracked.Forget(id, tmpl, &LogDrop, reason);
+                    player.crops.Forget(id, tmpl, nullptr, reason);
+                }
         }
     }
 
@@ -800,6 +850,7 @@ namespace LootInteract
         g_handled.Clear();
         g_lastAnyPassMs = 0;
         g_budgetTick = g_budgetUsed = 0;
+        g_targetsWait = false;
         g_handledBodies.store(0, std::memory_order_relaxed);
         g_handledChests.store(0, std::memory_order_relaxed);
     }
@@ -976,6 +1027,8 @@ namespace LootInteract
             std::uint32_t rows;
             bool plants;
             bool chests;
+            bool harvest;            // the player holds E: ripe crops too
+            std::uint32_t cropsOpen; // crops in progress: at the last look, plus the new ones of this pass
             std::uint32_t budget;
             std::uint32_t stepMs;    // since the last pass
             std::uint32_t seq;
@@ -1215,6 +1268,18 @@ namespace LootInteract
 
         // Is there anything in it that the player's list leaves? One excluded or unreadable item is
         // enough, because the game gives out only whole sources.
+        LootFilter::Verdict CheckPlant(const LootFilter::ItemFilter* filter, std::uint16_t tmpl)
+        {
+            const LootFilter::Verdict verdict = LootFilter::Check(filter, false, 0);
+            const std::uint32_t* items = PlantItems(tmpl);
+            if (items == nullptr || verdict != LootFilter::kUnreadable)
+                return verdict;
+            for (int i = 0; i < 3; ++i)
+                if (items[i] != 0 && LootFilter::Check(filter, true, items[i]) != LootFilter::kAllow)
+                    return LootFilter::kExcluded;
+            return LootFilter::kAllow;
+        }
+
         LootFilter::Verdict CheckSource(PassContext& c, void* entity, const Tracked& t)
         {
             const auto kind = static_cast<Kind>(t.kind);
@@ -1223,15 +1288,7 @@ namespace LootInteract
             if (verdict == LootFilter::kListPaused)
                 return verdict;
             if (kind == kKindPlant)
-            {
-                const std::uint32_t* items = PlantItems(t.tmpl);
-                if (items == nullptr || verdict == LootFilter::kAllow)
-                    return verdict;
-                for (int i = 0; i < 3; ++i)
-                    if (items[i] != 0 && LootFilter::Check(filter, true, items[i]) != LootFilter::kAllow)
-                        return LootFilter::kExcluded;
-                return LootFilter::kAllow;
-            }
+                return CheckPlant(filter, t.tmpl);
             Slot slots[LootPlan::kSlotCount];
             if (!ReadSlots(c.record, entity, slots))
                 return verdict;
@@ -1280,6 +1337,7 @@ namespace LootInteract
             Tracked after;           // with the action
             Action action;
             double distance;
+            bool crop;
             std::uint32_t ready;     // on the pass clock
             std::int64_t place[3];
         };
@@ -1328,6 +1386,8 @@ namespace LootInteract
                 g_counters.accept.fetch_add(1, std::memory_order_relaxed);
                 totals.accepts.fetch_add(1, std::memory_order_relaxed);
                 t.info.acceptTick = c.tick;
+                if (kind == kKindPlant && t.accepts == 1 && IsCrop(&LootTables::kTemplates[t.tmpl]))
+                    totals.found.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             g_counters.loot.fetch_add(1, std::memory_order_relaxed);
@@ -1335,6 +1395,8 @@ namespace LootInteract
             t.info.lootTick = c.tick;
             if (kind == kKindPlant)
             {
+                if (IsCrop(&LootTables::kTemplates[t.tmpl]))
+                    g_counters.cropSent.fetch_add(1, std::memory_order_relaxed);
                 c.player->results.Add(t.id, static_cast<std::uint8_t>(RowOf(kind)), t.tmpl, nullptr, nullptr, c.realNow, c.tick);
                 return;
             }
@@ -1354,10 +1416,14 @@ namespace LootInteract
             const std::uint8_t* guid = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(entity) + kEntityGuidOffset);
             if (guid == nullptr)
                 return;
-            bool crop = false;
             const LootTables::TemplateEntry* entry = FindTemplate(guid);
-            const Kind kind = Admit(entry, source, c.rows, c.plants, c.chests, crop);
-            if (crop)
+            const bool crop = IsCrop(entry);
+            const Tracked* const known = crop ? c.player->crops.Find(id, static_cast<std::uint16_t>(entry - LootTables::kTemplates), c.now) : nullptr;
+            // The key may be released between our accept and the loot event.
+            const bool harvest = c.harvest || (known != nullptr && known->phase == kPhaseAccepted);
+            bool cropRefused = false;
+            const Kind kind = Admit(entry, source, c.rows, c.plants, c.chests, cropRefused, harvest);
+            if (cropRefused)
                 g_counters.cropRefused.fetch_add(1, std::memory_order_relaxed);
             // Where the handled chests nearby are now: also the finished ones, those out of reach and
             // with row 4 off. A few per pass, in turn. This never allows an event.
@@ -1390,7 +1456,12 @@ namespace LootInteract
                 g_counters.corpseHit.fetch_add(1, std::memory_order_relaxed);
 
             const auto tmpl = static_cast<std::uint16_t>(entry - LootTables::kTemplates);
-            Tracked* t = c.player->tracked.Touch(id, kind, tmpl, c.now, &LogDrop);
+            // A crop that gets no event takes no place in the table: its turn comes when others are
+            // done, it had its loot event, or the list does not allow it.
+            if (crop && known == nullptr && (c.cropsOpen >= kCropsAtOnce || g_handled.FindBody(id, tmpl) != nullptr ||
+                CheckPlant(c.policy.filter, tmpl) != LootFilter::kAllow))
+                return;
+            Tracked* t = crop ? c.player->crops.Touch(id, kind, tmpl, c.now, nullptr) : c.player->tracked.Touch(id, kind, tmpl, c.now, &LogDrop);
             if (t == nullptr || t->passSeq == c.seq)
                 return; // table full, or already handled in this pass (no event twice per pass)
             const bool isBody = kind == kKindCorpse || kind == kKindCreature;
@@ -1413,6 +1484,8 @@ namespace LootInteract
                     t->phase = kPhaseDone;
                     t->info.end = kEndHandled;
                 }
+                else if (crop)
+                    ++c.cropsOpen;
                 else
                     g_rowTotals[RowOf(kind)].found.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1425,6 +1498,7 @@ namespace LootInteract
             if (t->phase == kPhaseDone)
                 return;
             c.player->bodies += isBody ? 1 : 0;
+            c.player->cropsOpen += crop ? 1 : 0;
             if (t->wait != kWaitNone)
                 (t->wait == kWaitQueue ? t->info.queueMs : t->info.budgetMs) += c.stepMs;
             t->wait = kWaitNone;
@@ -1465,12 +1539,22 @@ namespace LootInteract
                 (o.pickupKnown ? kSeenPickupKnown : 0) | (o.pickupItem ? kSeenPickupItem : 0) | (o.setupDone ? kSeenSetupDone : 0) |
                 (o.dead ? kSeenDead : 0) | (o.lockOk ? kSeenLockOk : 0));
 
+            if (crop && t->phase == kPhaseOffer && OwnPress(*t, o, c.now, c.playerId))
+                return;
             c.config.fixedLoot = IsFixedLoot(entry);
             const Tracked before = *t;
             const Action action = Step(*t, o, c.now, c.playerId, c.config);
             if (action.type == kActNone)
             {
-                if (t->phase == kPhaseDone)
+                if (crop && t->phase == kPhaseDone && t->info.end == kEndNotAccepted && t->accepts < kCropMaxAccepts)
+                {
+                    // Probably the player's own E after our accept, and it led to nothing.
+                    t->phase = kPhaseOffer;
+                    t->info.end = kEndNone;
+                    t->ownSeen = 0;
+                    t->limitMs = c.now;
+                }
+                else if (t->phase == kPhaseDone)
                     Finish(c, *t);
                 return;
             }
@@ -1482,6 +1566,7 @@ namespace LootInteract
             candidate.after = *t;
             candidate.action = action;
             candidate.distance = distance;
+            candidate.crop = crop;
             candidate.ready = t->firstSeenMs + t->info.at[kAtReady];
             std::memcpy(candidate.place, transform, sizeof(candidate.place));
             Undo(*t, before); // until it gets its event
@@ -1512,35 +1597,60 @@ namespace LootInteract
                 t.info.end = kEndExcluded;
                 g_skippedSources.fetch_add(1, std::memory_order_relaxed);
             }
-            if (t.phase == kPhaseDone)
-                Finish(c, t);
+            if (t.phase != kPhaseDone)
+                return;
+            Finish(c, t);
+            if (candidate.crop && t.loots != 0)
+                c.player->crops.Forget(t.id, t.tmpl, nullptr, kEndLootSent); // the record knows it, also while it stands
         }
 
-        // The nearest first, on a tie the one that was ready first.
+        // The nearest first, on a tie the one that was ready first. Ripe crops come last: there may be
+        // hundreds. For the same reason they leave the last event of a game tick to the other targets
+        // while one of those waits, whoever's it is.
         void SendAll(PassContext& c)
         {
             Candidate* order[kMaxCandidates];
-            std::uint32_t lootsDue = 0;
+            std::uint32_t lootsDue[2] = {}; // others, crops
             for (std::uint32_t i = 0; i < g_candidateCount; ++i)
             {
                 order[i] = &g_candidates[i];
-                lootsDue += g_candidates[i].action.type == kActLoot ? 1 : 0;
+                lootsDue[g_candidates[i].crop ? 1 : 0] += g_candidates[i].action.type == kActLoot ? 1 : 0;
             }
             std::sort(order, order + g_candidateCount, [&c](const Candidate* a, const Candidate* b) {
+                if (a->crop != b->crop)
+                    return b->crop;
                 return a->distance != b->distance ? a->distance < b->distance : c.now - a->ready > c.now - b->ready;
             });
             const WaitFor wait = c.budget == 0 ? kWaitBudget : kWaitQueue;
             for (std::uint32_t i = 0; i < g_candidateCount && !c.stop; ++i)
             {
                 const bool loot = order[i]->action.type == kActLoot;
-                if (c.budget == 0 || (c.budget == 1 && !loot && lootsDue != 0))
+                const bool crop = order[i]->crop;
+                const bool yield = crop && g_targetsWait && c.realNow - g_targetsWaitMs < kCropsYieldMs && EventsLeft(c.tick) <= 1;
+                if (c.budget == 0 || yield || (c.budget == 1 && !loot && lootsDue[crop ? 1 : 0] != 0))
                 {
+                    if (!crop)
+                    {
+                        g_targetsWait = true;
+                        g_targetsWaitMs = c.realNow;
+                    }
                     order[i]->tracked->wait = wait;
                     g_counters.budgetStops.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                lootsDue -= loot ? 1 : 0;
+                lootsDue[crop ? 1 : 0] -= loot ? 1 : 0;
                 SendOne(c, *order[i]);
+            }
+        }
+
+        // Crops without an accept that are out of reach, or the key is released: they start anew.
+        void ForgetCrops(PassContext& c)
+        {
+            for (std::uint32_t slot = 0; slot < TrackedTable::kSize; ++slot)
+            {
+                Tracked& t = c.player->crops.At(slot);
+                if (t.id != 0 && t.phase == kPhaseOffer && t.passSeq != c.seq)
+                    t = Tracked{};
             }
         }
 
@@ -1578,7 +1688,9 @@ namespace LootInteract
                 std::memcpy(&count, list + g_list.countOffset, 8);
                 std::memcpy(&data, list + g_list.dataOffset, 8);
                 g_counters.queryResults.fetch_add(static_cast<std::uint32_t>(count), std::memory_order_relaxed);
-                const std::uint64_t n = count < kResultsPerQuery ? count : kResultsPerQuery;
+                // In a field, the seedlings and the crops that are done stay in the box.
+                const std::uint64_t limit = source == kFromDestroyOnLoot && (c.harvest || c.cropsOpen != 0) ? kResultsInField : kResultsPerQuery;
+                const std::uint64_t n = count < limit ? count : limit;
                 for (std::uint64_t i = 0; i < n && data != nullptr; ++i)
                 {
                     std::uint32_t id = 0;
@@ -1627,16 +1739,18 @@ namespace LootInteract
 
     void RunPasses(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player)
     {
+        const bool harvest = HoldsKey(player, call.interactHeld, LootRuntime::InputKnown(), call.nowMs);
         const bool area = call.nowMs - player.lastPassTick >= kPassIntervalMs;
         // Without a game tick, nobody knows whether anything has moved on since the last look.
         if (!area && (player.bodies == 0 || !LootRuntime::g_frame.worldTracking))
             return;
         if (area)
             player.lastPassTick = call.nowMs;
-        InteractPass(call, policy, player, area);
+        InteractPass(call, policy, player, area, harvest);
     }
 
-    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player, bool area)
+    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player, bool area,
+        bool harvest)
     {
         using namespace LootRuntime;
         if (call.record == nullptr || call.context == nullptr || call.playerId == 0 || g_fns.query == nullptr ||
@@ -1657,6 +1771,8 @@ namespace LootInteract
         c.rows = policy.rows;
         c.plants = kPlantsAllowed && g_plantsAllowed.load(std::memory_order_relaxed) != 0;
         c.chests = kChestsAllowed;
+        c.harvest = harvest;
+        c.cropsOpen = player.cropsOpen;
         c.budget = EventsLeft(call.gameTick);
         for (const std::uint32_t limit : { kEventsPerPass, static_cast<std::uint32_t>(policy.eventsPerPass) })
             c.budget = c.budget < limit ? c.budget : limit;
@@ -1699,6 +1815,9 @@ namespace LootInteract
 
         g_candidateCount = 0;
         player.bodies = 0;
+        const bool cropsBefore = player.cropsOpen != 0;
+        if (area)
+            player.cropsOpen = 0;
         if (!area)
             c.fault = !Guarded(c, &LookAgain);
         else
@@ -1707,6 +1826,8 @@ namespace LootInteract
             RunQuery(c, LootPlan::kHashDestroyOnLoot, kFromDestroyOnLoot);
         if (area && !c.fault && !c.stop && corpsesOn)
             RunQuery(c, LootPlan::kHashDisableColliderModeChanges, kFromDeadMarker);
+        if (area && !c.fault && !c.stop && (harvest || cropsBefore))
+            ForgetCrops(c);
         if (!c.fault && !Guarded(c, &SendAll))
             c.fault = true;
         if (area)

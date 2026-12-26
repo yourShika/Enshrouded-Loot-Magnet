@@ -29,10 +29,13 @@ passes has still not been tested.
 
 | Loader | Notes |
 |---|---|
-| [Enshrouded Modloader](https://github.com/yourShika/Enshrouded-Modloader) 0.9.0 or later | package with `-esl` in its name, installed with the launcher |
+| [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (called Enshrouded Modloader before) | package with `-esl` in its name, dragged into the window of ESL Loader |
 | [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 | package with `-shroudtopia` in its name, extracted into the game folder |
 
-Never use both loaders for this mod at the same time. The server package needs the Enshrouded Modloader.
+Never use both loaders for this mod at the same time. The server package needs ESL Loader.
+
+If Shroudtopia still loads its copy, ESL Loader leaves its own out. Switch the old one off on the page *Andere Loader* (other
+loaders) of ESL Loader. That step was checked with copies of the real files, not in the game yet.
 
 ## Other mods
 

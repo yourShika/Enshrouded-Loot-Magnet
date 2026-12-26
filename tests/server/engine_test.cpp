@@ -229,18 +229,18 @@ namespace
         CHECK(!Exists(SettingsPath()) && !Exists(g_folder + L"\\data\\seen_players.json"), "nothing is written before there is something to say");
 
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        const int accepted = TickUntil(ESL_STATUS_ACTIVE, "Freigegeben sind 1.", 5000);
+        const int accepted = TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 5000);
         CHECK(accepted >= 0 && accepted <= 2000 && LogCount("accepted: revision 3, 1 of 1 players on") == 1, "accepted after %d ms", accepted);
         WriteAll(SettingsPath(), "{");
-        const int refused = TickUntil(ESL_STATUS_LIMITED, "die letzten", 5000);
+        const int refused = TickUntil(ESL_STATUS_LIMITED, "die letzte gültige", 5000);
         CHECK(refused >= 0 && refused <= 2000 && LogCount("NOT accepted") == 1, "refused after %d ms", refused);
         std::printf("a changed file is accepted after %d ms, a damaged one refused after %d ms\n", accepted, refused);
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":true)"));
-        CHECK(TickUntil(ESL_STATUS_WAITING, "Nur beobachten", 5000) >= 0, "observe only, live");
+        CHECK(TickUntil(ESL_STATUS_WAITING, "Nur prüfen", 5000) >= 0, "observe only, live");
         WriteAll(SettingsPath(), Settings(R"("enabled":false,"observe_only":false)"));
         CHECK(TickUntil(ESL_STATUS_WAITING, "Ausgeschaltet", 5000) >= 0, "main switch");
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)", false));
-        CHECK(TickUntil(ESL_STATUS_WAITING, "noch niemand", 5000) >= 0, "nobody released");
+        CHECK(TickUntil(ESL_STATUS_WAITING, "noch kein Spieler", 5000) >= 0, "nobody switched on");
         CheckPatches(true);
         CHECK(LogCount("armed | ") == 1, "the code was written once");
         g_mod.stop(g_mod.self);
@@ -250,11 +250,11 @@ namespace
     {
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":true)"));
         Start();
-        CHECK(TickUntil(ESL_STATUS_WAITING, "Nur beobachten", kStartMs) >= 0 && LogCount("found 7 of 7 sites and 13 of 13 helpers") == 1, "observes");
+        CHECK(TickUntil(ESL_STATUS_WAITING, "Nur prüfen", kStartMs) >= 0 && LogCount("found 7 of 7 sites and 13 of 13 helpers") == 1, "observes");
         TickFor(1500);
         CheckPatches(false);
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Freigegeben sind 1.", 20000) >= 0, "and starts when it may");
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 20000) >= 0, "and starts when it may");
         CheckPatches(true);
     }
 
@@ -268,7 +268,7 @@ namespace
         CheckPatches(false);
         CHECK(ReadAll(SettingsPath()) == "{\"schema\":1" && !Exists(SettingsPath() + L".bad"), "the file is left alone");
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Freigegeben sind 1.", 20000) >= 0, "repaired without a restart");
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 20000) >= 0, "repaired without a restart");
     }
 
     // Any file that is not this server: no write, and no second look at the game.
@@ -452,13 +452,13 @@ int wmain(int argc, wchar_t** argv)
             CHECK(unknown == nullptr, "moved code is known code, but not %s", unknown != nullptr ? unknown : "");
         }
         else if (name == "autoloot")
-            Refused(ESL_STATUS_CONFLICT, "Ein anderer Mod");
+            Refused(ESL_STATUS_CONFLICT, "Eine andere Mod");
         else if (name == "hooked")
         {
             const std::uint64_t entry = PlaceOf("site-0");
             const std::uint8_t jump = 0xE9; // somebody else was here
             Poke(entry, &jump, 1);
-            Refused(ESL_STATUS_CONFLICT, "Ein anderer Mod");
+            Refused(ESL_STATUS_CONFLICT, "Eine andere Mod");
         }
         else if (name == "places")
             CasePlaces();

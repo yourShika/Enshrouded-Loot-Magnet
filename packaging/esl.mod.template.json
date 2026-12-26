@@ -6,9 +6,9 @@
   "authors": [
     "yourShika"
   ],
-  "license": "MIT",
+  "license": "LicenseRef-NonCommercial",
   "description": {
-    "de": "Sammelt automatisch ein: Boden, selbst Abgebautes, Gegner und Truhen. Mit eigenem Menü und Ausschlussliste.",
+    "de": "Sammelt automatisch ein: Boden, selbst Abgebautes, Gegner und Truhen. Mit eigenem Menü und einer Liste für alles, was liegen bleiben soll.",
     "en": "Auto-loot with four switches, its own menu and an exclusion list."
   },
   "stability": "stable",

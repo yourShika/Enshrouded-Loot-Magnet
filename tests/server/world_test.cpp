@@ -792,6 +792,10 @@ namespace
         listed.key = true;
         Play(10);
         CHECK(Bag(listed, 601) == 1, "by hand it can be taken");
+        // The key doesn't make the reach smaller.
+        Add(kLoose, 4, listed, 5.0, 602);
+        Play(60);
+        CHECK(Bag(listed, 602) == 2 && Bag(listed, 601) == 1, "key held: far items still come, excluded ones don't (%d, %d)", Bag(listed, 602), Bag(listed, 601));
         TakeHookLog();
 
         // The radius of the player, then a larger one.

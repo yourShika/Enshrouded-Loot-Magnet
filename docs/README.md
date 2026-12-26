@@ -16,7 +16,7 @@ Start with the [README](../README.md) ([Deutsch](../README.de.md)). What changed
 
 | Page | Contents | Language |
 |---|---|---|
-| [server.md](server.md) | installing the server package, enabling players, limits, stored data (experimental) | German |
+| [server.md](server.md) | installing the server package, switching players on, limits, stored data (experimental) | German |
 
 ## For developers
 

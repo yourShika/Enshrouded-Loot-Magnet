@@ -1,4 +1,4 @@
-# Das Menü des Loot-Mods
+# Das Menü von Loot Magnet
 
 Diese Seite beschreibt Version 2.0.0. Wie weit sie im Spiel ausprobiert ist, steht oben in der
 [README](../README.de.md).
@@ -10,9 +10,9 @@ Diese Seite beschreibt Version 2.0.0. Wie weit sie im Spiel ausprobiert ist, ste
   <img src="images/menu-exclusions.png" width="49%" alt="Das Menü, Seite Ausschlüsse: zuletzt gesehene und drei ausgeschlossene Gegenstände">
   <img src="images/menu-search.png" width="49%" alt="Das Menü, Seite Ausschlüsse: die Suche nach kupfer mit 20 Treffern">
 </p>
-<p align="center"><sub>Vom Mod selbst gezeichnet, außerhalb des Spiels.</sub></p>
+<p align="center"><sub>Von der Mod selbst gezeichnet, außerhalb des Spiels.</sub></p>
 
-Seit Version 2.0.0 zeichnet der Loot-Mod sein Menü selbst. Enshrouded Minimap Plus wird
+Seit Version 2.0.0 zeichnet Loot Magnet sein Menü selbst. Enshrouded Minimap Plus wird
 dafür nicht mehr gebraucht. Beide Mods laufen auch zusammen.
 
 ## Öffnen und schließen
@@ -37,7 +37,7 @@ mit Mauszeiger öffnest. Laufen und Umsehen geht auch bei offenem Menü.
 | Entf | Seite „Ausschlüsse“: Gegenstand wieder erlauben |
 | Bild auf / Bild ab | Seite „Ausschlüsse“: blättern |
 | Tab | zwischen „Schalter“ und „Ausschlüsse“ wechseln |
-| A–Z, 0–9, Leertaste | Text im Suchfeld der Seite „Ausschlüsse“ |
+| A bis Z, 0 bis 9, Leertaste | Text im Suchfeld der Seite „Ausschlüsse“ |
 | Rücktaste | letztes Zeichen im Suchfeld löschen |
 | F9, Esc | schließen |
 
@@ -46,7 +46,7 @@ Tasten gehen weiter an das Spiel, auch F7 und F10 der Minimap sowie Plus und Min
 der Seite „Ausschlüsse“ gehören auch die Buchstaben und Ziffern dem Menü, dort kannst du
 also nicht mit WASD laufen.
 
-Ist das Menü zu, nimmt der Mod nur die Menü-Taste an sich, und auch die nur, wenn sich das
+Ist das Menü zu, nimmt die Mod nur die Menü-Taste an sich, und auch die nur, wenn sich das
 Menü gerade öffnen lässt. In Fenstern des Spiels mit Mauszeiger bekommt das Spiel sie.
 
 Die Tasten 1 bis 4 schalten nichts mehr direkt um. Umlaute lassen sich im Suchfeld nicht
@@ -54,16 +54,17 @@ eingeben, gefunden werden sie trotzdem (siehe unten).
 
 ## Seite „Ausschlüsse“
 
-Was hier steht, sammelt der Mod nicht mehr von selbst ein. Mit **E** kannst du es immer
-aufheben, und es wird nie etwas gelöscht.
+Was hier steht, sammelt die Mod nicht mehr von selbst ein. Mit **E** kannst du es immer
+aufheben, und es wird nie etwas gelöscht. In ESL Loader findest du dieselbe Liste bei
+Loot Magnet unter „Einstellungen“, dort heißt sie „Nie einsammeln“.
 
 - **Suchen:** Tippe einen Teil des Namens. Es zählen der deutsche, der englische und der
   interne Name sowie die Nummer. Mehrere Wörter dürfen in beliebiger Reihenfolge stehen. Für
   „Bücher“ geht `bucher` und `buecher`. Enter schließt den gewählten Gegenstand aus.
-- **Zuletzt gesehen:** Gegenstände, die der Mod zuletzt gesehen hat. Dieser Teil ändert sich
+- **Zuletzt gesehen:** Gegenstände, die die Mod zuletzt gesehen hat. Dieser Teil ändert sich
   nicht, solange das Menü offen ist.
 - **Ausgeschlossen:** deine Liste. Darüber steht, wie viele Gegenstände darin sind und wie
-  viele Funde der Mod seit dem Spielstart ihretwegen liegen gelassen hat.
+  viele Funde die Mod seit dem Spielstart ihretwegen liegen gelassen hat.
 - **Liste zurücksetzen:** erlaubt wieder alles. Enter fragt nach, ein zweites Enter innerhalb
   von 5 Sekunden führt es aus.
 
@@ -74,7 +75,7 @@ Gut zu wissen:
 
 - Liegt in einer Leiche oder Truhe ein ausgeschlossener Gegenstand, bleibt sie ganz liegen.
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an.
-- Bis der Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie gewohnt, auch
+- Bis die Mod nach dem Laden deinen Spieler erkannt hat, sammelt das Spiel wie gewohnt, auch
   Ausgeschlossenes.
 - Solange die Liste nicht leer ist, bleibt der Hinweis „E halten“ sichtbar.
 
@@ -91,30 +92,30 @@ Gut zu wissen:
 ```
 
 Es zählt nur `id`. `name` ist eine Notiz, die Sprache des Spiels spielt also keine Rolle.
-Höchstens 1024 Einträge sind möglich. Nummern, die der Mod nicht kennt, bleiben stehen und
-heißen im Menü „Unbekannter Gegenstand 0x…“. Änderungen von außen, etwa durch den Launcher,
+Höchstens 1024 Einträge sind möglich. Nummern, die die Mod nicht kennt, bleiben stehen und
+heißen im Menü „Unbekannter Gegenstand 0x…“. Änderungen von außen, etwa durch ESL Loader,
 gelten nach etwa einer Sekunde.
 
-- **Beschädigt:** Der Mod nimmt die letzte gute Kopie (`loot_exclusions.json.bak`) und hebt
-  die beschädigte Datei als `.bad` auf. Ist auch die Kopie unbrauchbar, sammelt er **nichts**
+- **Beschädigt:** Die Mod nimmt die letzte gute Kopie (`loot_exclusions.json.bak`) und hebt
+  die beschädigte Datei als `.bad` auf. Ist auch die Kopie unbrauchbar, sammelt sie **nichts**
   mehr von selbst, bis du im Menü eine neue Liste anlegst oder die Datei reparierst. Eine
   Datei über 1 MB gilt auch als beschädigt.
 - **Leeren:** Nimm dafür „Liste zurücksetzen“. Löschst du nur die Datei, kommt die Liste aus
   der Kopie zurück.
-- **Kein Speicherplatz:** Die Änderung gilt trotzdem. Der Mod versucht alle 10 Sekunden, sie
+- **Kein Speicherplatz:** Die Änderung gilt trotzdem. Die Mod versucht alle 10 Sekunden, sie
   zu speichern. Gelingt das nicht, ist sie nach dem Spielende weg.
 - **Neuere Version:** Eine Liste von einer neueren Version wird benutzt, aber nicht geändert.
 
 ### Die Namen: `item_catalog.json`
 
-Die Namen liest der Mod im Hintergrund aus deinen eigenen Spieldateien und merkt sie sich in
-`item_catalog.json`. Nach einem Update des Spiels liest er sie neu. Du kannst die Datei
+Die Namen liest die Mod im Hintergrund aus deinen eigenen Spieldateien und merkt sie sich in
+`item_catalog.json`. Nach einem Update des Spiels liest sie die Namen neu. Du kannst die Datei
 jederzeit löschen. Lassen sich die Namen nicht lesen, zeigt das Menü Nummern. Deine Liste
 gilt dann genauso.
 
 ## Einstellungen: `loot_menu.json`
 
-Die Datei liegt neben den anderen Einstellungen des Loot-Mods und wird beim ersten Start
+Die Datei liegt neben den anderen Einstellungen von Loot Magnet und wird beim ersten Start
 angelegt. Änderungen gelten nach etwa einer Sekunde, ohne Neustart.
 
 ```json
@@ -139,23 +140,23 @@ du sie löschst, wird sie beim nächsten Start neu angelegt.
 
 ## Umstieg von Version 1
 
-Gibt es noch keine `loot_menu.json`, übernimmt der Mod einmal die alte Menü-Taste
+Gibt es noch keine `loot_menu.json`, übernimmt die Mod einmal die alte Menü-Taste
 (`loot_menu_key`) aus `shroudtopia.json`. Diese alte Datei wird nur gelesen. Danach zählt
 nur noch `loot_menu.json`.
 
-Läuft noch eine alte Minimap Plus, die selbst ein Loot-Menü auf F9 hat, erkennt der Mod
-das beim ersten Tastendruck. Er zeigt „Bitte Minimap Plus aktualisieren“ und nimmt für
+Läuft noch eine alte Minimap Plus, die selbst ein Loot-Menü auf F9 hat, erkennt die Mod
+das beim ersten Tastendruck. Sie zeigt „Bitte Minimap Plus aktualisieren“ und nimmt für
 diese Sitzung **F8**. Bei diesem ersten Druck können beide Menüs aufgehen.
 
 ## Wenn das Menü nicht erscheint
 
-Im Log des Mods steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overlay`.
+Im Log der Mod steht der Grund, in Zeilen mit `[Loot] menu` oder `[Loot] overlay`.
 
-- **Mod abgeschaltet:** Ist Loot Magnet im Launcher oder in `shroudtopia.json` aus, gibt es
+- **Mod abgeschaltet:** Ist Loot Magnet in ESL Loader oder in `shroudtopia.json` aus, gibt es
   auch kein Menü, und das Spiel bekommt F9 selbst.
 - **Fehler beim Zeichnen:** Das Menü schließt sich und gibt die Tasten zurück. Das Spiel
   läuft weiter, das Sammeln auch. Nach einem Wechsel der Auflösung, des Fenstermodus oder
-  nach einem Neustart versucht der Mod es wieder.
+  nach einem Neustart versucht die Mod es wieder.
 - **Bildausgabe:** Gezeichnet wird bei normaler Ausgabe (SDR) und bei HDR10, bei anderen
   HDR-Arten nicht. Dann öffnet sich das Menü auch nicht.
 - **Zeichnen ganz abschalten:** Umgebungsvariable `DISABLE_YOURSHIKA_LOOT_OVERLAY_LAYER=1`.

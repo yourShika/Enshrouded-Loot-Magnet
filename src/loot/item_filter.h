@@ -38,7 +38,7 @@ namespace LootFilter
     };
 
     // The only decision function. Every automatic way (loose, plant, corpse, chest) asks it before the
-    // event. Taking by hand (E, also held) never asks it.
+    // event. The game's own calls while E is held never ask it.
     inline Verdict Check(const ItemFilter* filter, bool readable, std::uint32_t id)
     {
         if (filter == nullptr || filter->state != kReady)

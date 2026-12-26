@@ -16,7 +16,7 @@ docs/loot-menu.md sections 2.2-2.4 and 2.6. Inputs (tools/lootdata):
                         line: <guid16> | <name>. They get kFlagPet and are never touched.
   bait_templates.txt    loose items that are thrown taming bait (FoodBait component), one per line:
                         <guid16> | <name>. They become kThrownBaits; rows 1 and 2 never extend them.
-  plant_items.tsv       every item that a wild plant can give: guid16, name, item ids. They become
+  plant_items.tsv       every item that a plant (crops too) can give: guid16, name, item ids. They become
                         kPlantItems. A plant that is not in it is left alone while the exclusion list has items.
 
 Only class "chest" rows are emitted from the chest list (chest_trigger is excluded in v1).
@@ -28,7 +28,7 @@ The output is sorted by GUID bytes and deduplicated. The script fails (exit 1) w
   - a pet GUID is not a creature of the tables,
   - a bait GUID is in the tables (the pass must not know it either),
   - chest_components.tsv does not list exactly the chests, or the split is not 21 fixed and 87 random,
-  - a plant with items is not a wild plant of the tables, has none or more than 3, or there are not exactly 247,
+  - a plant with items is not a plant of the tables, has none or more than 3, or there are not exactly 272,
   - the counts differ from the expected ones (95 corpse, 857 creature, 249 wild plant,
     25 crop, 108 chest, 12 bait).
 
@@ -52,7 +52,7 @@ EXPECTED = {'corpse': 95, 'creature': 857, 'plant_wild': 249, 'plant_crop': 25, 
 EXPECTED_EXTRA_CREATURES = 7
 EXPECTED_BAITS = 12
 EXPECTED_FIXED_CHESTS = 21
-EXPECTED_PLANT_ITEMS = 247
+EXPECTED_PLANT_ITEMS = 272
 EXPECTED_RANDOM_CHESTS = 87
 
 KIND_CODE = {'corpse': 1, 'creature': 2, 'plant': 3, 'chest': 4}
@@ -258,8 +258,8 @@ def main():
         if len(cols) != 3 or not re.fullmatch(r'[0-9A-F]{8}( [0-9A-F]{8}){0,2}', cols[2]):
             fail('%s: expected a GUID, a name and 1 to 3 item ids' % where)
         guid = parse_guid(cols[0], where)
-        if guid in plant_items or entries.get(guid, ('', '', 0))[:2] != ('plant', cols[1]) or entries[guid][2] & FLAG_CROP:
-            fail('%s: %s is listed twice or is not that wild plant' % (where, guid))
+        if guid in plant_items or entries.get(guid, ('', '', 0))[:2] != ('plant', cols[1]):
+            fail('%s: %s is listed twice or is not that plant' % (where, guid))
         plant_items[guid] = cols[2].split()
     if len(plant_items) != EXPECTED_PLANT_ITEMS:
         fail('%d plants with items, expected %d' % (len(plant_items), EXPECTED_PLANT_ITEMS))
@@ -316,7 +316,7 @@ def main():
         out.append('        { { %s }, %d, %d, "%s" },' % (', '.join('0x%02X' % b for b in raw), KIND_CODE[kind], flags, name))
     out.append('    };')
     out.append('')
-    out.append('    // Every item that a wild plant can give, 0 = none. Sorted by the index in kTemplates.')
+    out.append('    // Every item that a plant can give, 0 = none. Sorted by the index in kTemplates.')
     out.append('    struct PlantItems')
     out.append('    {')
     out.append('        std::uint16_t tmpl;')

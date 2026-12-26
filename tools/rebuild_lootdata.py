@@ -48,7 +48,7 @@ REVIEWED_OUT = {
 PASS_RIGHTS, LOCK_SIZE, LOCK_PERMISSION = 0x0E, 0x100, 0x14
 COUNTS = {'corpse': 95, 'creature': 850, 'wild': 249, 'crop': 25, 'chest': 108, 'trigger': 16, 'extra': 7, 'pets': 27,
           'animal_saved': 59, 'pickups': 532, 'baits': 12, 'own_inventory': 6, 'actor_pickups': 28, 'exclude1': 252,
-          'exclude0': 147, 'no_override': 133, 'transforms': 105, 'plant_items': 247}
+          'exclude0': 147, 'no_override': 133, 'transforms': 105, 'plant_items': 272}
 
 problems = []
 
@@ -271,9 +271,9 @@ def main():
     def of(kind):
         return {guid for guid, value in table.items() if value == kind}
 
-    # What a wild plant can give. One with another source of items is left out.
+    # What a plant can give, crops too. One with another source of items is left out.
     out = ['# guid16(raw, as at *(entity+0x28))\ttemplate\titem ids']
-    for guid in sorted(of('wild'), key=lambda g: names[g]):
+    for guid in sorted(of('wild') | of('crop'), key=lambda g: names[g]):
         if has(guid, 'Inventory') or has(guid, 'ResourceNodePickupDrops') or has(guid, 'RandomLoot'):
             continue
         inventory, pickup = get(guid, 'DefaultInventory')[:16].hex(), get(guid, PICKUP)

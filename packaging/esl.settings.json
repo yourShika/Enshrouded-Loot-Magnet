@@ -9,7 +9,7 @@
         "de": "Alles vom Boden aufsammeln"
       },
       "help": {
-        "de": "Lose Gegenstände und Wildpflanzen in deiner Nähe."
+        "de": "Lose Gegenstände und Wildpflanzen in deiner Nähe. Hältst du E gedrückt, auch reife Feldpflanzen."
       },
       "default": false,
       "live": true
@@ -103,10 +103,10 @@
       "key": "filter_game_pickup",
       "type": "bool",
       "label": {
-        "de": "Ausschlüsse gelten auch für das Spiel selbst"
+        "de": "„Nie einsammeln“ gilt auch für das Spiel selbst"
       },
       "help": {
-        "de": "An: Auch das Spiel sammelt ausgeschlossene Gegenstände nicht mehr von selbst ein. Mit E geht es immer."
+        "de": "An: Auch das Spiel sammelt diese Gegenstände nicht mehr von selbst ein. Mit E geht es immer."
       },
       "default": true,
       "live": true
@@ -119,7 +119,7 @@
         "de": "Hinweis „E halten“ ausblenden"
       },
       "help": {
-        "de": "Nur solange „Alles vom Boden aufsammeln“ an ist und die Ausschlussliste leer ist."
+        "de": "Nur solange „Alles vom Boden aufsammeln“ an ist und unter „Nie einsammeln“ nichts steht."
       },
       "default": true,
       "live": true
@@ -178,7 +178,7 @@
         "de": "Keine angebrochenen Stapel aufheben"
       },
       "help": {
-        "de": "Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, auch bei offenem Menü und wenn alle Schalter aus sind. Mit gedrücktem E gelten die Regeln des Spiels. Aus: Das Spiel nimmt, was passt, und der Rest kann verloren gehen."
+        "de": "Passt ein Stapel nicht ganz in den Rucksack, bleibt er liegen, auch bei offenem Menü und wenn alle Schalter aus sind. Mit gedrücktem E nimmt das Spiel bis 3,5 Meter, was passt. Aus: Das Spiel nimmt, was passt, und der Rest kann verloren gehen."
       },
       "default": true,
       "live": true,

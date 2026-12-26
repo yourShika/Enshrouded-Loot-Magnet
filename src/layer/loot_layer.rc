@@ -16,7 +16,7 @@ BEGIN
             VALUE "FileDescription", "Vulkan layer of Enshrouded Loot Magnet"
             VALUE "FileVersion", "2.0.0"
             VALUE "InternalName", "loot_layer"
-            VALUE "LegalCopyright", "MIT License"
+            VALUE "LegalCopyright", "(c) 2026 yourShika, non-commercial license"
             VALUE "OriginalFilename", "loot_layer.dll"
             VALUE "ProductName", "Enshrouded Loot Magnet"
             VALUE "ProductVersion", "2.0.0"

@@ -20,9 +20,9 @@ their SHA-256 to `dist\`:
 
 | File | For |
 |---|---|
-| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | the launcher of the Enshrouded Modloader |
+| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | ESL Loader |
 | `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` | Shroudtopia, to extract into the Enshrouded folder |
-| `Enshrouded-Loot-Magnet-Server-v2.0.0-esl.zip` | a dedicated server with the Enshrouded Modloader |
+| `Enshrouded-Loot-Magnet-Server-v2.0.0-esl.zip` | a dedicated server with ESL Loader |
 
 With the same compiler version, the same commit gives the same zips, byte by byte, in any folder.
 

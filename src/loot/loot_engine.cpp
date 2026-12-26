@@ -70,6 +70,7 @@ namespace LootEngine
             std::uint32_t lastRightsTick = 0;
             std::uint32_t loggedAccessors = 0;
             std::uint32_t lastDebugTick = 0;
+            std::uint32_t debugKeyHeld = 0, debugCrops = 0; // as in the last debug line
         };
         Engine g;
         Config g_config;
@@ -530,10 +531,12 @@ namespace LootEngine
             }
             if (n > 0 && static_cast<std::size_t>(n) < sizeof(text))
                 std::snprintf(text + n, sizeof(text) - static_cast<std::size_t>(n),
-                    " | handled bodies=%u chests=%u | lines skipped=%u repeated=%u lost=%u | faults e/l/p=%u/%u/%u%s",
+                    " | handled bodies=%u chests=%u | lines skipped=%u repeated=%u lost=%u | faults e/l/p=%u/%u/%u%s | key_held=%u crops_refused=%u crops_sent=%u",
                     LootInteract::g_handledBodies.load(), LootInteract::g_handledChests.load(), g.attemptLimit.skipped,
                     g.attemptLimit.repeated, LootInteract::g_attempts.Lost(), g_entryFaults.load(), g_looseFaults.load(), g_passFaults.load(),
-                    g_resultsOff.load() != 0 ? " | result check off (fault)" : "");
+                    g_resultsOff.load() != 0 ? " | result check off (fault)" : "",
+                    g_counters.callsKeyHeld.load(std::memory_order_relaxed), g_counters.cropRefused.load(std::memory_order_relaxed),
+                    g_counters.cropSent.load(std::memory_order_relaxed));
             Log(text);
         }
 
@@ -603,17 +606,21 @@ namespace LootEngine
             Log(text);
 
             Counters& c = g_counters;
+            // These two also stand in the activity line, for the whole session.
+            const std::uint32_t keyHeld = c.callsKeyHeld.load(std::memory_order_relaxed), crops = c.cropRefused.load(std::memory_order_relaxed);
             Logf("debug | cls drop=%u ground=%u vanilla_only=%u | taken ext=%u repeat_skip=%u capped=%u filtered=%u filtered_game=%u held_back=%u | calls with_rules=%u menu_open=%u "
                  "player_unidentified=%u key_held=%u no_slot=%u | accept=%u loot=%u "
                  "alloc_failed=%u | chests hit=%u locked_skip=%u corpses hit=%u plants hit=%u crops_refused=%u | results=%u lock_queries=%u "
                  "budget_stops=%u foreign_owned=%u rights_blocked=%u | drops_yielded=%u | unknown_roles=%u lock_busy=%u",
                 c.clsDrop.exchange(0), c.clsGround.exchange(0), c.clsVanillaOnly.exchange(0), c.takenExt.exchange(0),
                 c.repeatSkipped.exchange(0), c.capped.exchange(0), c.filtered.exchange(0), c.filteredGame.exchange(0), c.heldBack.exchange(0),
-                c.callsWithRules.exchange(0), c.callsMenuOpen.exchange(0), c.callsUnidentified.exchange(0), c.callsKeyHeld.exchange(0),
+                c.callsWithRules.exchange(0), c.callsMenuOpen.exchange(0), c.callsUnidentified.exchange(0), keyHeld - g.debugKeyHeld,
                 g_watchFull.load(), c.accept.exchange(0), c.loot.exchange(0),
                 c.allocFailed.exchange(0), c.chestHit.exchange(0), c.lockedSkip.exchange(0), c.corpseHit.exchange(0),
-                c.plantHit.exchange(0), c.cropRefused.exchange(0), c.queryResults.exchange(0), c.lockQueries.exchange(0), c.budgetStops.exchange(0),
+                c.plantHit.exchange(0), crops - g.debugCrops, c.queryResults.exchange(0), c.lockQueries.exchange(0), c.budgetStops.exchange(0),
                 c.foreignOwned.exchange(0), c.rightsBlocked.exchange(0), c.dropsYielded.exchange(0), g_unknownRoles.load(), g_worldLockBusy.load());
+            g.debugKeyHeld = keyHeld;
+            g.debugCrops = crops;
         }
     }
 

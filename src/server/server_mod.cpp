@@ -175,7 +175,7 @@ namespace
         int32_t status = ESL_STATUS_WAITING;
         std::string text;
         if (mod.stage == Stage::kConflict)
-            status = ESL_STATUS_CONFLICT, text = "Ein anderer Mod sammelt schon automatisch ein, zum Beispiel AutolootCoop. Bitte nur einen davon benutzen.";
+            status = ESL_STATUS_CONFLICT, text = "Eine andere Mod sammelt schon automatisch ein, zum Beispiel AutolootCoop. Bitte nur eine davon benutzen.";
         else if (mod.stage == Stage::kFaulted)
             status = ESL_STATUS_FAILED, text = kFaultText;
         else if (mod.stage == Stage::kUnsupported)
@@ -184,16 +184,16 @@ namespace
             status = ESL_STATUS_STARTING, text = "Wird vorbereitet.";
         else if (mod.settings->State() == SettingsState::kDamaged || mod.settings->State() == SettingsState::kUnread)
             status = ESL_STATUS_LIMITED, text = rules != nullptr
-                ? "Die Datei mit den Freigaben ist nicht lesbar. Es gelten die letzten gültigen Freigaben."
-                : "Die Datei mit den Freigaben ist nicht lesbar. Bis sie stimmt, wird für niemanden gesammelt.";
+                ? "Die Datei mit den Spielern ist nicht lesbar. Es gilt die letzte gültige Auswahl."
+                : "Die Datei mit den Spielern ist nicht lesbar. Bis sie stimmt, wird für niemanden gesammelt.";
         else if (ObserveOnly(mod))
-            text = "Nur beobachten: Der Mod passt zu diesem Server. Er ändert und sammelt nichts.";
+            text = "Nur prüfen: Die Mod passt zu diesem Server. Sie ändert und sammelt nichts.";
         else if (mod.stage != Stage::kArmed)
             status = ESL_STATUS_STARTING, text = "Wird vorbereitet.";
         else if (rules == nullptr || !rules->enabled)
             text = "Ausgeschaltet. Es wird für niemanden gesammelt.";
         else if (rules->players.empty())
-            text = "Es ist noch niemand freigegeben.";
+            text = "Es ist noch kein Spieler eingeschaltet.";
         else if (PolicyFaults() >= kMaxPolicyFaults)
             status = ESL_STATUS_LIMITED, text = "Die Spieler auf dem Server sind nicht zu erkennen. Bis zum Neustart wird für niemanden gesammelt.";
         else if (!engine.pass || !engine.body || !engine.lock || !engine.roll || !engine.rights)
@@ -201,7 +201,7 @@ namespace
         else if (engine.overlapSeen || !engine.loose)
             status = ESL_STATUS_LIMITED, text = "Lose Gegenstände werden bis zum Neustart des Servers nur aus der Nähe eingesammelt.";
         else
-            status = ESL_STATUS_ACTIVE, text = "Sammelt für freigegebene Spieler. Freigegeben sind " + std::to_string(rules->players.size()) + ".";
+            status = ESL_STATUS_ACTIVE, text = "Sammelt. Eingeschaltete Spieler: " + std::to_string(rules->players.size()) + ".";
         if (status == mod.status && text == mod.statusText)
             return;
         mod.status = status;

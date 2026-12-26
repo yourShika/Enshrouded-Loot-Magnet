@@ -1,6 +1,6 @@
 #pragma once
 
-// Post-magnet pass for wild plants (row 1), enemy corpses (row 3) and world chests (row 4):
+// Post-magnet pass for plants (row 1; planted crops only while E is held), enemy corpses (row 3) and world chests (row 4):
 // docs/loot-menu.md 2.2.2, 2.3, 2.4. Only the game's own events are emitted
 // (AcceptOfferedInteractionEvent, LootInteractionEvent); no item or inventory memory is written.
 // The state machine (Step), the lock rule and the tables are pure and tested offline.
@@ -31,7 +31,7 @@ namespace LootInteract
     enum Kind : std::uint8_t { kKindNone = 0, kKindCorpse = 1, kKindCreature = 2, kKindPlant = 3, kKindChest = 4 };
 
     // Template lookup by raw GUID bytes (binary search over LootTables::kTemplates).
-    // Every item that a wild plant can give (3, 0 = none), or nullptr: nobody knows.
+    // Every item that a plant can give (3, 0 = none), or nullptr: nobody knows.
     const std::uint32_t* PlantItems(std::uint16_t tmpl);
     const LootTables::TemplateEntry* FindTemplate(const std::uint8_t* guid16);
     // Bait a player threw to tame an animal (LootTables::kThrownBaits): a loose item that rows 1
@@ -39,9 +39,11 @@ namespace LootInteract
     bool IsThrownBait(const std::uint8_t* guid16);
 
     // Allow-list decision for one query result. rows = effective row bits; plantsAllowed and
-    // chestsAllowed are the kill switches. Crops and tameable/pet animals are always refused.
+    // chestsAllowed are the kill switches. Tameable/pet animals are always refused, and ripe crops
+    // unless harvest is set (the player holds E); cropRefused = it is such a crop.
     Kind Admit(const LootTables::TemplateEntry* entry, QuerySource source, std::uint32_t rows, bool plantsAllowed,
-        bool chestsAllowed, bool& cropRefused);
+        bool chestsAllowed, bool& cropRefused, bool harvest = false);
+    bool IsCrop(const LootTables::TemplateEntry* entry);
 
     // What the pass needs before any event (docs/loot-menu.md 9.11). Which of these rights E needs
     // depends on the build zone and the target, and the pass can't tell. So it needs all three.
@@ -170,6 +172,9 @@ namespace LootInteract
         std::uint8_t passes;           // passes in a row that met the rule (saturates); starts again at each phase
         std::uint8_t confirmed;        // confirmedMs is set
         std::uint8_t wait;             // could act at the last look, but no event was left (WaitFor)
+        std::uint8_t ownSeen;          // crops: ownId and ownMs are set
+        std::uint32_t ownId;           // crops: accept of this player that is not the mod's, and
+        std::uint32_t ownMs;           // when it was first seen
         std::int64_t place[3];         // where it was first in reach
         AttemptInfo info;
     };
@@ -205,11 +210,22 @@ namespace LootInteract
     constexpr std::uint32_t kCorpseMaxAccepts = 3;
     constexpr std::uint32_t kCorpseTotalMs = 30000;
     constexpr std::uint32_t kUnseenExpireMs = 10000;
+    // Ripe crops (docs/loot-menu.md 2.2.3). A short press of E is for whatever the player looks at.
+    constexpr std::uint32_t kHarvestHoldMs = 400;      // the key must be held this long
+    constexpr std::uint32_t kMaxKeyStepMs = 100;       // one call counts for this much of it at most
+    constexpr std::uint32_t kKeyGapMs = 500;           // without a call for this long, it starts again
+    constexpr std::uint32_t kOwnPressMs = 1000;        // a crop that the player's own E has just accepted is his
+    constexpr std::uint32_t kCropsAtOnce = 32;         // in progress per player
+    constexpr std::uint8_t kCropMaxAccepts = 3;        // the player's own E may have taken the first one back
+    constexpr std::uint32_t kCropsYieldMs = 500;       // so long crops leave an event per game tick to other targets that wait
     constexpr std::uint32_t kAwayMs = 300;             // bodies: this long out of reach = the player left
 
     // One decision for one tracked entity, at most one action. A loot event is returned at most
     // once per Tracked and always ends it. now = pass clock.
     Action Step(Tracked& t, const Observation& o, std::uint32_t now, std::uint32_t playerId, const StepConfig& config);
+    // Before Step, for a crop without an accept of ours: did the player's own E accept it just now?
+    // An accept of ours would take that one back.
+    bool OwnPress(Tracked& t, const Observation& o, std::uint32_t now, std::uint32_t playerId);
     // Before Step, for a body in reach. missed = it was not looked at in the pass before this one:
     // the ready passes start again, but no wait does. After kAwayMs, the 30 s start again too, and
     // an attempt that was given up gets another one. True: so it did.
@@ -231,6 +247,7 @@ namespace LootInteract
         Tracked* Touch(std::uint32_t id, Kind kind, std::uint16_t tmpl, std::uint32_t now, DropFn onDrop = nullptr);
         // The game confirmed that this entity is gone (or reason). Another template under its id stays.
         void Forget(std::uint32_t id, std::uint16_t tmpl, DropFn onDrop = nullptr, EndReason reason = kEndGone);
+        const Tracked* Find(std::uint32_t id, std::uint16_t tmpl, std::uint32_t now) const; // nullptr = not in the table
         Tracked& At(std::uint32_t slot) { return m_slots[slot]; }
         // Drops expired entries of a few slots per call.
         void Sweep(std::uint32_t now, DropFn onDrop);
@@ -346,6 +363,7 @@ namespace LootInteract
     constexpr std::uint32_t kChestPlaces = 4;              // chests in the box per pass whose place is kept up to date
 
     constexpr std::uint32_t kResultsPerQuery = 64;
+    constexpr std::uint32_t kResultsInField = 4096;    // DestroyOnLoot, while crops are harvested
     constexpr std::uint32_t kEventsPerPass = 2;
     constexpr std::uint32_t kPassIntervalMs = 100;
 
@@ -490,16 +508,21 @@ namespace LootInteract
         std::uint32_t lastExtTick = 0;     // the last extended call: real time and game tick
         std::uint32_t lastExtGameTick = 0;
         bool itemsWait = false;            // it held items back (LootRuntime::TakeWait)
+        bool lastCallExt = false;          // with the key held, never two extended calls in a row
         std::uint32_t lastPassTick = 0; // of the last pass with area queries
         std::uint32_t passSeq = 0;      // passes in this world, 0 = none yet
         std::uint64_t passClockUs = 0;
         std::uint64_t lastPassUs = 0;   // g_clockUs and game tick of the last one
         std::uint32_t lastGameTick = 0;
         std::uint32_t bodies = 0;       // in reach at the last look, and not finished
+        std::uint32_t cropsOpen = 0;    // ripe crops in progress at the last look
+        std::uint32_t keyHeldMs = 0;    // how long the player has held E, 0 = not held (HoldsKey)
+        std::uint32_t lastKeyMs = 0;
         std::uint32_t PassClock() const { return static_cast<std::uint32_t>(passClockUs / 1000); }
         std::uint32_t chestTurn = 0;    // the first chest in the box whose place is kept in the next pass
         LootRuntime::LooseCache loose;
         TrackedTable tracked;
+        TrackedTable crops;             // apart, so that a field never takes the place of other targets
         ResultTable results;
     };
     extern PlayerState g_players[kMaxPlayers]; // owner thread only (LootRuntime::g_passOwner)
@@ -519,9 +542,14 @@ namespace LootInteract
     // Without kPassRights it sends nothing, but still keeps the records up to date.
     // area = with the queries around the player. Without them, only the bodies of the last look are
     // looked at again, by id. Every target is looked at, also when no event is left. Then those that
-    // can act get the events: the nearest first, on a tie the one that was ready first. The last
+    // can act get the events: the nearest first, on a tie the one that was ready first, ripe crops
+    // after everything else. The last
     // event of a pass is kept for a loot event that is due.
-    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player, bool area = true);
+    // harvest = ripe crops too. Without it, only those are finished that already have an accept.
+    void InteractPass(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player, bool area = true,
+        bool harvest = false);
+    // In every call: true once the player has held E for kHarvestHoldMs. known = the key can be read.
+    bool HoldsKey(PlayerState& player, bool held, bool known, std::uint32_t now);
     // Which pass this call gets: with queries every kPassIntervalMs, in between only if a body waits.
     void RunPasses(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, PlayerState& player);
     using ClockFn = std::uint64_t (*)();

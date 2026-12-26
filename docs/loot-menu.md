@@ -6,10 +6,10 @@ build. Keep them as a reference when you port the mod to a new Enshrouded build:
 rule in the code points to a section here. **To install and use the mod, read the [README](../README.md).**
 
 Game builds: the mod was ported to Enshrouded client builds 27054636, 27063612 and
-27093864 (sections 9.11, 9.15 and 9.17), was used on 27234833 and is ported to 27410447
-(offline checks only). On the old build
+27093864 (sections 9.11, 9.15 and 9.17), was used on 27234833 and
+27410447. On the old build
 26430625, on which it was first researched, nothing arms any more. Vulkan; Shroudtopia, and
-since 2.0.0 also the Enshrouded Modloader.
+since 2.0.0 also ESL Loader.
 
 Up to 1.0.0, the in-game menu (F9) was drawn by
 [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), not by this
@@ -147,9 +147,9 @@ good values (at the start: the defaults), logs once, and is not overwritten unti
 
 **Writing.** The file is written only on a change. Writes are debounced by 500 ms and
 done on the worker thread, atomically: `loot_settings.json.tmp` followed by
-`MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`. The launcher writes the same file, so
+`MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`. ESL Loader writes the same file, so
 both hold `loot_settings.json.lock` (opened without sharing, deleted on close) from the
-reading to the writing. While the launcher has it, the switches wait; they already count.
+reading to the writing. While ESL Loader has it, the switches wait; they already count.
 
 **Hot reload.** The worker checks the file's mtime at 1 Hz and ignores the mtime of
 its own last write. So radii, delay, `hide_hold_e_prompt` and `debug_logging` can be
@@ -746,8 +746,8 @@ as well. That is why one event per plant must stay, too.
 `alc_tables.tsv` rows of kind `plant` with `crop == 0`. That is 249 wild plants, of which
 39 have `pick == 1` (two crops have it as well).
 
-- **Crops** (`crop == 1`, 25 entries, player-planted, ripe stage only) are **never**
-  touched. There is no toggle for crops.
+- **Crops** (`crop == 1`, 25 entries, player-planted, ripe stage only) are harvested only
+  while the player holds E (2.2.3). There is no toggle of its own for crops.
 - Without a table hit, nothing happens.
 
 #### 2.2.2 Method (inside `InteractPass`, shared with 2.3 and 2.4)
@@ -850,6 +850,30 @@ among the effective pass rows + 2 m.
 
 The pass runs at ≤ 10 Hz. **Line of sight:** none for plants and corpses (AutolootCoop
 behaviour). Chests rely on the game's own offer-active state.
+
+#### 2.2.3 Ripe crops while E is held
+
+AutolootCoop had this too (`HarvestOwnCrops`), and 1.0.0 did not. The 25 ripe crops, among them the berry bush
+(`T2_Plant_Growth_BerryBush_3_harvest`) and the mushrooms, are built like wild plants: `DefaultInventory`, an offer and
+`DestroyOnLoot`, no `Inventory`, no lock, no random loot. So the method of 2.2.2 holds for them, with row 1, its radius,
+the rights and the exclusion list. These rules come on top:
+
+- **Really held.** The key must be readable (`InputKnown`; otherwise `interactHeld` is true by definition) and held for
+  400 ms without a break (`HoldsKey`). A short press stays what it is in the game: one plant.
+- **Released in between.** A crop with our accept still gets its loot event. No other one is started.
+- **The player's own E.** Holding E also accepts the offer of the crop they look at. An accept of ours would make that one
+  invalid. So a crop that is theirs by an accept that is not ours is left alone for 1 s (`OwnPress`). If it is still
+  there afterwards, it is harvested. If their accept comes after ours, the crop is tried again, three times at most. The two can never give the items twice: a loot event counts only with the id of
+  the last accept.
+- **Growing crops** are not in any table. They also have `DestroyOnLoot`, because the game gives the seedling back. In a
+  field they fill the first 64 results of the box query, so with the key held it reads up to 4096.
+- **A field never holds up anything else.** Crops have a table of their own, with at most 32 in progress per player. A crop
+  that had its loot event (full bag) or that the exclusion list does not allow takes no place in it. Every other target of the
+  player comes first, and while any player's corpse, chest or wild plant waits for an event, crops leave it the last one of
+  the game tick.
+
+Not covered: fruit trees that the player has planted (`..._PlayerPlanted_Refill`). They keep their place, refill and have
+a lock. AutolootCoop left them as well.
 
 ### 2.3 Row 3 `enemy_corpses`
 
@@ -1175,7 +1199,7 @@ code on the server, and v1 refuses to run on a dedicated server (2.0).
    - player-built storage (`Base_Chest_Player_Storage*`);
    - the player's tombstone (`LootContainer_Player_LootCorpse_Tombstone`);
    - crafting stations, altars (FlameAltar), NPC and merchant inventories;
-   - crops;
+   - seedlings and growing crops; ripe crops need the held key (2.2.3);
    - tameable, farm and pet animals (`kFlagPet`, 2.3);
    - anything with a `Base_` prefix (player-placed).
    `gen_loot_tables.py` and `loot_core_test` both fail if a table name matches one of
@@ -1187,7 +1211,7 @@ code on the server, and v1 refuses to run on a dedicated server (2.0).
    | `lock\|trigger\|cheat\|test\|deprecated` | the chest table |
    | `_harvest\|plant_growth` | every table except crop-flagged plant rows |
 
-   Crop-flagged rows are emitted with the flag, and the code refuses them. A match
+   Crop-flagged rows are emitted with the flag, and the code refuses them without the held key. A match
    that is a false positive (for example a creature part name) can only be accepted
    through `tools/lootdata/name_exceptions.txt`, one GUID per line with a reason. The
    generator prints every exception it applies.
@@ -1258,8 +1282,8 @@ own inventory-fit check. Interactables need a template-GUID allow-list hit. The
 bypass flag is never sent. Every body, plant and chest gets at most one loot event.
 Bodies must be completely set up, and the random loot of a chest must be proven to have
 been rolled. Chests are opened only through
-the game's accept/offer check and never cost a key. Crops, player storage, the
-tombstone, stations, altars, NPCs and merchants are not in any list, and tamed or pet
+the game's accept/offer check and never cost a key. Ripe crops are harvested only while the
+player holds E. Growing crops, player storage, the tombstone, stations, altars, NPCs and merchants are not in any list, and tamed or pet
 animals are refused. An offer another player owns is never accepted over them. Nothing
 runs for guests or on a remote client.
 
@@ -1628,7 +1652,11 @@ then the reason in brackets.
     [Loot] activity | ground found=.. accepts=.. sent=.. gone=.. still_there=.. dropped=.. | drops ...
       | corpses found=.. accepts=.. sent=.. gone=.. all_empty=.. some_moved=.. unchanged=.. unknown=.. dropped=..
       | chests ... | handled bodies=.. chests=.. | lines skipped=.. repeated=.. lost=.. | faults e/l/p=0/0/0
+      | key_held=.. crops_refused=.. crops_sent=..
     ```
+  - `key_held` counts the magnet calls of a player with rules while they hold the interact key (or it can't be
+    read), `crops_refused` the ripe crops nearby while E is not held, again in every pass. A change of only these two
+    writes no line. `crops_sent` counts the loot events for crops, which are also part of `ground sent`.
   - `found`: rows 1 and 2 count an item when it is first extended, so it was in reach.
     Rows 3 and 4 and the plants count a target when it is first tracked, but not one that
     is already in the record. A target that got no event (for example an emptied
@@ -1927,7 +1955,8 @@ row 1 off in the menu **before loading a world**.
 4. **T2:** row 1 on: loose items and wild plants within 8 m are collected. First take one
    plant of each kind, and compare the items with a normal E press. For a pick plant
    (mushrooms, night flowers, pumpkins), also compare the items of both handlers (2.2.1). Crops in the
-   player's own field stay untouched.
+   player's own field stay untouched without E. Hold E there: the ripe ones around are harvested, each once,
+   and the growing ones stay.
 5. **T3:** full inventory, rows 1 and 2 on: items stay on the ground and no item is lost.
    Then room for only a part of a stack. Try that with a normal E press first, with a
    replaceable item: the game probably loses the rest (2.6).
@@ -2850,7 +2879,7 @@ The shared block didn't change, so `kLayout` is still 4. There are no new menu t
 **What this doesn't cover** (9.11 adds E's other checks).
 
 - The player's own E on the same plant within the same few ticks as our event. Two
-  players in the unmodded game could do the same.
+  players in the unmodded game could do the same. For crops, see 2.2.3.
 - Whether the box query really finds `RandomLootLock` in the running game. If it doesn't,
   random chests stay closed to the mod, and bodies show `random_loot_lock=no`.
 - A failed random roll of a body (see above), and errors inside the game's own roll.
@@ -3867,16 +3896,19 @@ Everything in 6.4 is still open, now on 27093864.
   only used when the declared components, both record sizes, both buffers, the slot and the
   helper bodies are as expected. This replaces the sample from the minimap (section 1.4).
 - **Two calls at once** were never seen. If it happens, nothing is extended any more.
-- **Interact key.** The magnet's second argument is not used for it, because the game's option
-  sets it without a key. The mod asks for action 8, as the game does. While the key is held,
-  loose items are the game's own work. If the key can't be read, it counts as held. Then the list can't
-  hold for the game's own pickup: the log says so, and rows 1 and 2 show an error in the menu.
+- **Interact key.** The magnet's second argument is not used for it, because the game's option sets it
+  without a key. The mod asks for action 8, as the game does. While the key is held, a call is extended
+  every 100 ms at most and never twice in a row (`lastCallExt`), and that call goes by the mod's rules (the
+  list, whole stacks, no pull). All calls in between are the game's own work, so E takes everything within
+  3.5 m, also with 10 or fewer calls per second, and the radius stays as large as without the key. If the key can't be read, it counts as held and nothing is extended. Then
+  the list can't hold for the game's own pickup: the log says so, and rows 1 and 2 show an error in the
+  menu.
 - **Switched off** by the loader: the policy itself reads the loader's flag (`LootIdentity::g_active`), so
   no round of the worker can delay or undo it.
 - **Settings.** The file keeps the keys of 1.0.0, so 1.0.0 can still read it (it reads at most
   8 KB). A save changes only our keys. A damaged file is kept once as `.bad`.
 
-Not tried in the game yet.
+Played with ESL Loader for several hours alone; the Shroudtopia package of 2.0.0 is only checked offline.
 
 ### 9.19 Corpses, loose items and the exclusion list (2.0.0)
 
@@ -3908,24 +3940,24 @@ Simulation (`loot_core_test`, ms in reach, median / 95 % / maximum):
 
 **Exclusion list.** `LootFilter::Check` is the only decision.
 
-- Loose items: hook A asks before the candidate slot is used. Hook N asks for every item in every call of
-  our player while the key is not held, so the game's own pickup obeys the list as well
-  (`filter_game_pickup`), also with a menu open and with all rows off.
+- Loose items: hook A asks before the candidate slot is used. Hook N asks for every item in every call
+  of our player while the key is not held (and in the extended calls while it is), so the game's own
+  pickup obeys the list as well (`filter_game_pickup`), also with a menu open and with all rows off.
 - Corpses and chests: before the accept, and again right before the loot event over all 8 slots. With a
   list, a body also needs the proof of the roll. What is left because of the list stays left for the
   session, also if the list changes. If the list gets its first item during a pass, a loot event without
   the proof waits.
-- Plants have no slots. `kPlantItems` says what each of 247 wild plants can give: the items of its
+- Plants have no slots. `kPlantItems` says what each of 247 wild plants and the 25 crops can give: the items of its
   `DefaultInventory` resource (type 0x3EB1BC48) and of its `RuntimePickupItem`. The two bones pickups have
   another source and are not in it.
 
 **Partial stacks.** The game's `canTake` accepts a stack when a part of it fits, takes the part and removes
 the item. A stub behind the check (at 0x2C5341) refuses that for players with rules
 (`protect_partial_stacks`). One item is taken per call and player, the next one after it has arrived,
-because the bag does not count items that are still flying. The rule holds in every call of our player
-while the key is not held, like the list: also with a menu or the map open and with every row off
-(`kFilterOnly`). With the key held, before our player is recognised and with the mod switched off, the
-game takes a part. The same goes for items that the game itself throws to the player (0x2D642A).
+because the bag does not count items that are still flying. The rule holds in every call of our player while
+the key is not held, like the list: also with a menu or the map open and with every row off (`kFilterOnly`).
+With the key held (between two extended calls), before our player is recognised and with the mod switched
+off, the game takes a part. The same goes for items that the game itself throws to the player (0x2D642A).
 
 How long the next one waits (`TakeWait`, one record per player):
 
@@ -3942,8 +3974,11 @@ How long the next one waits (`TakeWait`, one record per player):
   per tick; 6 s at 300 ms per tick), however many there are, and an item that drops later waits for one of
   them at most. This works for up to 64 such items per player (`kTakeLeft`), and for up to 23 that only the
   larger radius reaches, because one call looks at 24 candidates. With more, the others may never get a turn.
-- While the key is held, the mod only remembers what the game takes last. The first item after that waits
-  for it.
+- While the key is held, the mod remembers what the game takes last, and its own next take waits for that.
+  The game's takes under 0.5 m wait only while an item that the mod took is on its way (`WaitsForMod`), 1000 ms
+  at most, counted as above. So the mod's stack arrives whole. The next call is then the game's (`GameTurn`),
+  or many far items one after the other would keep it waiting. It takes what fits, as always with E. If the game takes the same item again and again and it never goes, it holds up each item from
+  farther away for about a second. Two or more such items under 0.5 m hold them up until the key is released.
 - The records are for 16 players. If none is free, nothing is taken in this call, so nothing can be lost.
 
 What can still happen, always only with a nearly full bag:
@@ -3952,6 +3987,8 @@ What can still happen, always only with a nearly full bag:
   too early and lose its rest.
 - The game took an item by itself just before the mod recognised the player or was switched on. The mod
   doesn't know about it, so the first item of the mod doesn't wait for it.
+- While E is held, what the mod takes from farther away also fills the bag. A stack that the game takes within
+  3.5 m after that may then fit only partly and lose its rest.
 - If the plan doesn't know `lookup`, only the time decides, so the game's own pickup gets one item per second.
 
 **Rays.** The game's sight ray runs level: it adds 0.25 m at both ends (`addss` at 0x2F51B4 and 0x2F51E4).
@@ -3981,5 +4018,5 @@ compares them in full.
 old details. The engine knows no item names (`name=-`). What the game drops before our hook (near a base)
 can't be seen and has no line.
 
-Not tried in the game yet. Open there: the time until the roll, the shelf rays, and whether the rest of a
+Played with ESL Loader for several hours alone. Not measured there: the time until the roll, the shelf rays, and whether the rest of a
 stack is really lost without the guard.

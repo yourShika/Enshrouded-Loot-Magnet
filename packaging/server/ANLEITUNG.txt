@@ -1,9 +1,9 @@
-Enshrouded Loot Magnet Server @VERSION@ - Paket für den Enshrouded Modloader
-=======================================================================
+Enshrouded Loot Magnet Server @VERSION@ - Paket für den ESL Loader
+=============================================================
 
 Was ist das?
 Der Server-Teil sammelt auf deinem eigenen Server für einzelne Spieler automatisch
-ein. Nur für Spieler, die das wollen und die du dafür freigegeben hast. Für alle
+ein. Nur für Spieler, die das wollen und die du dafür einschaltest. Für alle
 anderen ändert sich nichts. Niemand muss an seinem Spiel etwas installieren.
 
 VERSUCH: Dieser Teil lief bisher nur auf einer Kopie des Servers ohne Spieler. Mit
@@ -12,22 +12,23 @@ und probiere ihn erst mit einer Kopie aus.
 
 Installieren
 1. Den Server beenden und seinen Spielstand sichern.
-2. Den Enshrouded Launcher auf dem Rechner öffnen, auf dem der Server liegt.
-3. Den Serverordner auswählen, "Paket installieren" wählen und diese Zip-Datei
-   auswählen. Nicht entpacken.
-4. Den Server mit einem Profil starten, in dem der Mod an ist.
+2. ESL Loader (ab Version 0.11.0) auf dem Rechner öffnen, auf dem der Server liegt:
+   https://github.com/yourShika/Enshrouded-Modloader
+3. Diese Zip-Datei in das Fenster ziehen und auf "Installieren" klicken. Nicht
+   entpacken.
+4. Auf "Server starten" klicken.
 
-Spieler freigeben
-Nach der Installation ist niemand freigegeben.
+Spieler auswählen
+Nach der Installation sammelt der Server für niemanden.
 1. Der Spieler verbindet sich einmal mit dem Server.
-2. Im Launcher die Seite "Freigaben" öffnen, den Spieler auswählen und bestätigen,
-   dass er zugestimmt hat.
+2. In ESL Loader unter Server, Mods bei Loot Magnet Server die Einstellungen öffnen.
+   Unter "Für wen?" den Spieler einschalten. Frag ihn vorher.
 3. Festlegen, was gesammelt wird und wie weit. Gegenstände, die er nicht will,
-   kommen auf seine eigene Ausschlussliste.
+   kommen auf seine eigene Liste "Nie einsammeln".
 Die Änderung wirkt ohne Neustart nach etwa zwei Sekunden.
 
-Spieler freigeben ohne Launcher
-Die Freigaben stehen in
+Spieler auswählen ohne ESL Loader
+Die Auswahl steht in
 esl\config\<Profil>\loot_mod_server\loot_server_settings.json. Nach der Installation
 gibt es die Datei noch nicht. Lege sie mit einem Texteditor an:
 
@@ -63,26 +64,29 @@ gibt es die Datei noch nicht. Lege sie mit einem Texteditor an:
 Alle Angaben: https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/server.md
 
 Ist die Datei beschädigt?
-Ein laufender Server nutzt so lange die letzten gültigen Freigaben, nach einem Neustart
-ist niemand freigegeben. Berichtige die Datei oder lösche sie. Ohne die Datei ist nach
-etwa zwei Sekunden niemand mehr freigegeben.
+Ein laufender Server nutzt so lange die letzte gültige Auswahl, nach einem Neustart
+sammelt er für niemanden. Berichtige die Datei oder lösche sie. Ohne die Datei sammelt
+der Server nach etwa zwei Sekunden für niemanden mehr.
 
 Gut zu wissen
-- Eine Freigabe gilt für die Welt dieses Profils. Für eine andere Welt nimm ein
+- Die Auswahl gilt für die Welt dieses Profils. Für eine andere Welt nimm ein
   eigenes Profil.
 - Selbst Abgebautes sammelt der Server-Teil nicht: Wem es gehört, ist dort nicht zu
   erkennen.
-- Lose Gegenstände kommen nur, wenn der Spieler in seinem Spiel das automatische
-  Aufheben an hat.
-- Gäste und Besucher dürfen in Enshrouded keine Behälter öffnen. Für sie sammelt der
+- Lose Gegenstände und Pflanzen kommen nur, wenn der Spieler in seinem Spiel das
+  automatische Aufheben an hat.
+- Reife Feldpflanzen erntet die Mod für einen eingeschalteten Spieler nur, solange er E
+  gedrückt hält. Wem das Feld gehört, kann sie nicht erkennen.
+- Gäste und Besucher dürfen in Enshrouded keine Behälter öffnen. Für sie sammelt die
   Mod keine Leichen, Truhen und Pflanzen.
-- Nach einem Update des Spiels schaltet sich der Mod ab, wenn er nicht mehr passt.
+- Nach einem Update des Spiels schaltet sich die Mod ab, wenn sie nicht mehr passt.
 
 Entfernen
-Im Launcher beim Mod auf "Entfernen".
+In ESL Loader bei der Mod auf "…" und dann auf "Entfernen …".
 
 Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
 
-Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: MIT (siehe
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: nur
+nicht-kommerzielle Nutzung (siehe
 LICENSE.txt), Teile von anderen: siehe THIRD-PARTY-NOTICES.md. Nutzung auf eigene
 Gefahr.

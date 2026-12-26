@@ -18,18 +18,15 @@
 <p align="center">
   <a href="https://github.com/yourShika/Enshrouded-Loot-Magnet/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/yourShika/Enshrouded-Loot-Magnet?label=release&color=D09C4E"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3F8579">
-  <img alt="Loader: Enshrouded Modloader or Shroudtopia 0.1.1" src="https://img.shields.io/badge/loader-Enshrouded%20Modloader%20%7C%20Shroudtopia%200.1.1-3F8579">
+  <img alt="Loader: ESL Loader or Shroudtopia 0.1.1" src="https://img.shields.io/badge/loader-ESL%20Loader%20%7C%20Shroudtopia%200.1.1-3F8579">
   <a href="docs/compatibility.md"><img alt="Enshrouded build 27410447" src="https://img.shields.io/badge/Enshrouded%20build-27410447-3F8579"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-15211F"></a>
+  <a href="LICENSE"><img alt="Non-commercial license" src="https://img.shields.io/badge/license-non--commercial-15211F"></a>
 </p>
 
 > [!NOTE]
-> **Version 2.0.0 is not released yet, and this page describes it.** The offline tests pass, and the game was started
-> with it up to the main menu. Playing in a world is still open, the server package never ran with real players, and
-> Linux, Wine, Proton and AMP are not tested. Until the release, you can only [build 2.0.0 yourself](docs/building.md).
-> The newest download is [1.0.0](https://github.com/yourShika/Enshrouded-Loot-Magnet/releases/tag/v1.0.0), for Shroudtopia
-> 0.1.1 only: follow [its own page](https://github.com/yourShika/Enshrouded-Loot-Magnet/tree/v1.0.0). The Enshrouded
-> Modloader 0.9.0 has no download yet.
+> **How far 2.0.0 is tested:** played for several hours alone in a world of its own, with ESL Loader. Harvesting with E held is
+> new, and in the game it was only tried briefly. The package for Shroudtopia was only checked without the game, the server
+> package never ran with real players, and Linux, Wine, Proton and AMP are not tested. Back up your world first.
 
 ---
 
@@ -51,7 +48,7 @@ AutolootCoop, which simply collects everything while you walk around.
 **Four switches**
 
 - **Everything from the ground** (*Alles vom Boden aufsammeln*, off at first): loose things near you such as dropped items,
-  twigs and stones, and wild plants.
+  twigs and stones, and wild plants. **Hold E** and the ripe crops around you are harvested too, such as berry bushes and mushrooms.
 - **Only what you mined** (*Nur selbst Abgebautes*, on): ore, wood and stone that drop when you mine or chop.
 - **Loot enemies** (*Gegner automatisch plündern*, on): the loot of defeated enemies. A corpse that is ready when you reach it
   is opened in the third game tick, and the nearest one goes first.
@@ -64,7 +61,7 @@ A change takes effect at once, without a restart, and is saved. The reach of eac
 **What you don't want stays there**
 
 - **Exclusion list.** What is on it is never collected by itself, and not by the game's own automatic pickup either (you can
-  turn that part off). Pressing E always works.
+  turn that part off). Pressing E always works. In ESL Loader you find the same list as *Nie einsammeln* (never pick up).
 - **Search by name.** The German, the English and the internal names count. The mod reads them from your own game files.
 
 **Careful with your items**
@@ -83,26 +80,27 @@ A change takes effect at once, without a restart, and is saved. The reach of eac
 ## Install
 
 You need **Windows 10 or 11 (x64)**, **Enshrouded** from Steam, the current **Microsoft Visual C++ 2015-2022 Redistributable
-(x64)** (most PCs with Steam games have it), and one of two loaders: the
-[Enshrouded Modloader](https://github.com/yourShika/Enshrouded-Modloader) 0.9.0 or later with its launcher, or
+(x64)** (most PCs with Steam games have it), and one of two loaders:
+[ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (it was called Enshrouded Modloader before), or
 [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1. Never use both loaders for this mod at the same time.
 
 1. Back up your world and character, and quit Enshrouded.
 2. Remove AutolootCoop, if you used it: [which files](docs/troubleshooting.md#remove-autolootcoop). Both mods patch the same game
    code. While AutolootCoop is loaded, Loot Magnet stays off.
 3. Install one package:
-   - **Enshrouded Modloader:** in the launcher, choose *Paket installieren* and then
-     `Enshrouded-Loot-Magnet-v2.0.0-esl.zip`. Don't extract it.
+   - **ESL Loader:** drag `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` into its window and press *Installieren* (install). Don't
+     extract it. If you use ESL Loader for the first time, press *ESL Loader einrichten* (set up) on the page *Mods* before that.
    - **Shroudtopia:** extract `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` into the Enshrouded folder (the one with
      `enshrouded.exe`).
-4. Start the game, enter a world and press **F9**.
+4. Start the game (in ESL Loader with *Spielen*), enter a world and press **F9**.
 
-Each zip has a German guide (`ANLEITUNG`). Your settings of 1.0.0 are kept; the launcher copies them over from Shroudtopia.
+Each zip has a German guide (`ANLEITUNG`). Your settings of 1.0.0 are kept; ESL Loader copies them over from Shroudtopia. If
+Shroudtopia still loads the old Loot Magnet, switch it off on the page *Andere Loader* (other loaders) of ESL Loader.
 No other mod is needed. If you use [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), take
 version 2.0.0: 1.x still has a loot menu of its own on F9.
 
-**Uninstall:** in the launcher, or delete `mods\loot_mod` while the game is closed. With Shroudtopia, your settings and the
-exclusion list are in that folder too.
+**Uninstall:** in ESL Loader, press *…* next to the mod and then *Entfernen …* (remove). With Shroudtopia, delete
+`mods\loot_mod` while the game is closed. Your settings and the exclusion list are in that folder too.
 
 ## Keys
 
@@ -126,9 +124,9 @@ messages: [docs/menu.md](docs/menu.md), in German.
 - **In adventures** the game takes the needed rights from everybody, so no plants, corpses or chests are looted there.
 - **Corpses, chests and plants are taken as a whole.** If one item in them is on your list, everything stays in them.
 - **The mod can't see who mined an item.** If another player is within 15 m, mined drops are left.
-- **While you hold E**, loose items follow only the game's own rules. The game takes what fits of a stack, and the rest
-  can be lost. The same goes until the mod has recognised your player after loading, and always for items that the game itself
-  throws to you.
+- **While you hold E**, the mod keeps collecting within your radius. In addition, the game picks up loose items within 3.5 m
+  by its own rules: excluded ones too, and of a stack only what fits, so the rest can be lost. The same goes until the mod
+  has recognised your player after loading, and always for items that the game itself throws to you.
 - **An item that is already flying to you** when you exclude it still arrives. Until the mod has recognised your player, the
   game picks things up as usual, excluded items too.
 - **Activate the mod before you start the game.** The patches are written once, before the first world.
@@ -176,7 +174,12 @@ All notices: [docs/LICENSE-THIRD-PARTY.md](docs/LICENSE-THIRD-PARTY.md), also in
 
 ## License
 
-Code: [MIT](LICENSE), Copyright (c) 2026 yourShika.
+Copyright (c) 2026 yourShika, [non-commercial license](LICENSE), from version 2.0.0 on:
+
+- **Allowed:** use, copy and change it for yourself, free of charge.
+- **Only with prior written permission of yourShika:** selling it, paid products or services, work for clients, SaaS and every
+  other commercial use. To ask, open an issue.
+- Work of others and the files in `sdk/` stay under the MIT License, and so does version 1.0.0.
 
 **Game data:** the template GUIDs, item numbers and internal names in `tools/lootdata/` and `src/loot/loot_tables.h`, and the
 code addresses and byte patterns in the sources and docs, identify data and code of Enshrouded, which are the property of Keen

@@ -2237,7 +2237,11 @@ namespace
         CHECK(Admit(plant, kFromInventory, all, true, true, refused) == kKindPlant, "wild plant");
         CHECK(Admit(plant, kFromInventory, all, false, true, refused) == kKindNone, "plants kill switch");
         CHECK(Admit(plant, kFromDeadMarker, all, true, true, refused) == kKindNone, "plant via dead marker refused");
-        CHECK(Admit(crop, kFromInventory, all, true, true, refused) == kKindNone && refused, "crops always refused");
+        CHECK(Admit(crop, kFromInventory, all, true, true, refused) == kKindNone && refused, "crops refused without the key");
+        CHECK(Admit(crop, kFromDestroyOnLoot, all, true, true, refused, true) == kKindPlant && !refused, "crops with the key");
+        CHECK(Admit(crop, kFromDestroyOnLoot, all & ~LootRuntime::kRowGroundBit, true, true, refused, true) == kKindNone, "crops with row 1 off");
+        CHECK(Admit(crop, kFromDestroyOnLoot, all, false, true, refused, true) == kKindNone, "crops, kill switch");
+        CHECK(Admit(pet, kFromDeadMarker, all, true, true, refused, true) == kKindNone, "never a pet, key or not");
         CHECK(Admit(chest, kFromInventory, all, true, true, refused) == kKindChest, "chest via Inventory");
         CHECK(Admit(chest, kFromDestroyOnLoot, all, true, true, refused) == kKindNone, "chest not via DestroyOnLoot");
         CHECK(Admit(chest, kFromInventory, all, true, false, refused) == kKindNone, "chests kill switch");
@@ -4834,12 +4838,12 @@ namespace
         REQUIRE(data == l + 0x28 && count == 0 && cap == 0x20, "list constructed like the magnet's");
         // The list grows beyond its inline storage. Each open list has its own (the RandomLootLock
         // query runs while the results of another one are read).
-        static std::uint8_t grown[4][16 * 256];
+        static std::uint8_t grown[4][16 * 2100];
         REQUIRE(g_world.openLists.size() <= 4, "open lists");
         data = grown[(g_world.openLists.size() - 1) % 4];
         std::memset(data, 0, sizeof(grown[0]));
         const auto add = [&](std::uint32_t id) {
-            if (count < 256)
+            if (count < 2100)
                 std::memcpy(data + 16 * count++, &id, 4);
         };
         for (std::uint64_t i = 0; i < g_world.otherLocks && hash == LootPlan::kHashRandomLootLock; ++i)
@@ -5122,6 +5126,10 @@ namespace
         call.gameTick = tick;
         call.nowMs = now;
         std::memcpy(call.position, g_playerAt, sizeof(call.position));
+        if (LootRuntime::InputKnown())
+            LootRuntime::ReadInput(g_passRecord, call);
+        else
+            call.interactHeld = true;
         return call;
     }
     std::uint64_t g_fakeClockUs = 0;
@@ -5397,6 +5405,341 @@ namespace
         g_corpseDelayMs.store(1000);
         g_uiOpen.store(0);
         g_effective.store(0xF);
+    }
+
+    // Ripe crops (2.2.3): only while the player holds E, and each one once.
+    void TestHeldKeyCrops()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        static std::vector<FakeEntity> crops;
+        static FakeEntity plant, corpse;
+        static const std::uint8_t seedlingGuid[16] = { 0x5E, 0xED, 1 }; // no seedling is in the tables
+        constexpr const char* kBerries = "T2_Plant_Growth_BerryBush_3_harvest";
+        constexpr const char* kMushroom = "T1_Plant_Growth_Mushroom_2_harvest";
+        LootFilter::ItemFilter list;
+        const auto ripe = [](const char* name, std::uint32_t id, double dx) {
+            FakeEntity e = Entity(name, id, dx);
+            e.inDol = e.destroyOnLoot = true;
+            return e;
+        };
+        // Starts a world with these crops, 200 ms before the key goes down (or not).
+        const auto start = [&](std::vector<FakeEntity> now, bool held, std::vector<FakeEntity*> more = {}) {
+            SetUpPass();
+            SetInput(g_passRecord);
+            g_input = FakeInput{};
+            crops = std::move(now);
+            for (FakeEntity& e : crops)
+                more.push_back(&e);
+            StartWorld(more);
+            g_effective.store(0xF);
+            Play(200);
+            CHECK(g_world.accepts == 0, "no crop before the key goes down");
+            g_input.held = held;
+        };
+        const auto once = [&](std::uint32_t id) { return g_world.lootsOf[id] == 1 && Bag(100 + id) == 5 && EntityById(id) == nullptr; };
+
+        // All 25, the berry bush and the mushrooms among them.
+        std::vector<FakeEntity> all;
+        for (const LootTables::TemplateEntry& t : LootTables::kTemplates)
+            if (IsCrop(&t))
+                all.push_back(ripe(t.name, 1000 + static_cast<std::uint32_t>(all.size()), -7.5 + 0.6 * static_cast<double>(all.size())));
+        CHECK(all.size() == 25 && std::any_of(all.begin(), all.end(), [&](const FakeEntity& e) { return e.guid == Entity(kBerries, 1, 1).guid; }),
+            "25 crops, with the berry bush");
+        all.push_back(ripe(kBerries, 1100, 8.6));
+        plant = Entity(kPlantName, 1101, 2);
+        plant.inDol = plant.destroyOnLoot = true;
+        start(all, false);
+        const std::uint32_t refusedBefore = g_counters.cropRefused.load(), sentBefore = g_counters.cropSent.load();
+        Play(20000);
+        CHECK(g_world.accepts == 0 && g_world.loots == 0 && g_counters.cropRefused.load() > refusedBefore, "without the key: no crop, only counted");
+        g_input.held = true;
+        Play(300);
+        CHECK(g_world.accepts == 0, "300 ms are not held");
+        Play(8000);
+        for (std::uint32_t id = 1000; id < 1025; ++id)
+            CHECK(once(id), "%s: once, everything (%d loot events, %u items)", all[id - 1000].guid != nullptr ? FindTemplate(all[id - 1000].guid)->name : "?",
+                g_world.lootsOf[id], Bag(100 + id));
+        CHECK(g_world.lootsOf[1100] == 0 && g_world.acceptsOf[1100] == 0 && EntityById(1100) != nullptr, "8.6 m away: too far");
+        CHECK(g_counters.cropSent.load() - sentBefore == 25 && g_world.bypasses == 0, "counted");
+
+        // A wild plant needs no key, as before.
+        start({ ripe(kBerries, 1000, 2) }, false, {});
+        g_world.entities.push_back(&plant);
+        Play(3000);
+        CHECK(g_world.lootsOf[1101] == 1 && g_world.lootsOf[1000] == 0, "wild plants without the key, crops not");
+
+        // Short presses, again and again.
+        start({ ripe(kMushroom, 1000, 2) }, false);
+        for (int i = 0; i < 40; ++i)
+        {
+            g_input.held = true;
+            Play(300);
+            g_input.held = false;
+            Play(50);
+        }
+        CHECK(g_world.accepts == 0, "short presses harvest nothing");
+
+        // Nobody knows whether the key is held: the calls then count as held, but nothing is harvested.
+        for (int unknown = 0; unknown < 2; ++unknown)
+        {
+            start({ ripe(kMushroom, 1000, 2) }, true);
+            if (unknown == 0)
+                g_fns.keyHeld = nullptr;
+            else
+                g_input.fault = true;
+            Play(5000);
+            CHECK(g_world.accepts == 0, "key unknown (%d): no crop", unknown);
+            g_inputOff.store(0);
+        }
+
+        // Released right after the accepts: those are finished, no other is started.
+        start(all, true);
+        for (int i = 0; i < 100 && g_world.accepts < 3; ++i)
+            GameTick();
+        g_input.held = false;
+        const int accepted = g_world.accepts;
+        Play(20000);
+        CHECK(accepted >= 3 && g_world.accepts - accepted <= 1 && g_world.loots == g_world.accepts, "released: %d accepts, then %d, %d loot events", accepted,
+            g_world.accepts, g_world.loots);
+
+        // Menu open, row 1 off, no rights: nothing.
+        for (int stop = 0; stop < 3; ++stop)
+        {
+            start({ ripe(kBerries, 1000, 2) }, true);
+            if (stop == 0)
+                g_uiOpen.store(1);
+            else if (stop == 1)
+                g_effective.store(0xE);
+            else
+                g_rights.value = 0x3F & ~LootPlan::kRightEditBase;
+            Play(5000);
+            CHECK(g_world.accepts == 0 && g_world.loots == 0, "case %d: nothing is harvested", stop);
+            g_uiOpen.store(0);
+        }
+
+        // A big field: seedlings first in every answer of the game, then 300 ripe crops, more than the
+        // table of the pass holds. Also a corpse
+        // that must not wait for the end of the harvest.
+        {
+            std::vector<FakeEntity> field;
+            for (std::uint32_t i = 0; i < 200; ++i)
+            {
+                field.push_back(ripe(kBerries, 2000 + i, -7.5 + 0.07 * i));
+                field.back().guid = seedlingGuid;
+            }
+            for (std::uint32_t i = 0; i < 300; ++i)
+                field.push_back(ripe(i % 2 == 0 ? kBerries : kMushroom, 3000 + i, -7.5 + 0.05 * i));
+            start(field, true);
+            Play(5000);
+            corpse = Container(kCorpseName, 1200, 3);
+            g_world.entities.push_back(&corpse);
+            Play(4000);
+            CHECK(g_world.lootsOf[1200] == 1, "the corpse at the field is looted meanwhile");
+            std::uint32_t most = 0;
+            for (int i = 0; i < 3000; ++i)
+            {
+                GameTick();
+                most = Me().cropsOpen > most ? Me().cropsOpen : most;
+            }
+            CHECK(most > kEventsPerPass && most <= TrackedTable::kSize / 4, "%u crops at once: the table keeps room for bodies and chests", most);
+            int harvested = 0, seedlings = 0;
+            for (std::uint32_t i = 0; i < 300; ++i)
+                harvested += once(3000 + i) ? 1 : 0;
+            for (std::uint32_t i = 0; i < 200; ++i)
+                seedlings += g_world.acceptsOf[2000 + i] + g_world.lootsOf[2000 + i];
+            CHECK(harvested == 300, "the whole field once: %d of 300", harvested);
+            CHECK(seedlings == 0, "no event for a seedling");
+        }
+
+        // The player's own E on the same crop: his accept stays valid until his loot event.
+        {
+            const auto ownAccept = [&](FakeEntity& e) {
+                std::uint32_t current = 0;
+                std::memcpy(&current, e.offer + 0x28, 4);
+                std::memcpy(e.offer + 0x18, &kPlayer, 4);
+                std::memcpy(e.offer + 0x24, &current, 4);
+                ++current;
+                std::memcpy(e.offer + 0x28, &current, 4);
+            };
+            start({ ripe(kBerries, 1000, 1) }, true);
+            Play(300);
+            ownAccept(crops[0]);
+            Play(700);
+            CHECK(g_world.accepts == 0, "his own accept is left alone");
+            ownAccept(crops[0]); // another press
+            Play(700);
+            CHECK(g_world.accepts == 0, "the next one too");
+            Play(3000);
+            CHECK(once(1000), "it led to nothing: the mod harvests it, once");
+        }
+
+        // The exclusion list: the berries stay, the mushrooms go.
+        start({ ripe(kBerries, 1000, 2), ripe(kMushroom, 1001, 3) }, true);
+        list = ListOf(0xDCF8790D);
+        g_itemList = &list;
+        Play(5000);
+        CHECK(g_world.accepts == 1 && g_world.lootsOf[1000] == 0 && once(1001), "berries on the list: only the mushrooms");
+        g_itemList = &g_emptyList;
+
+        // The bag is full: one event, and the crop keeps what it has.
+        start({ ripe(kBerries, 1000, 2) }, true);
+        g_world.bagRoom = 0;
+        Play(30000);
+        CHECK(g_world.lootsOf[1000] == 1 && Bag(1100) == 0 && EntityById(1000) != nullptr, "full bag: %d events, still there", g_world.lootsOf[1000]);
+
+        // Other targets at a field where crops stay: a creature, a chest and a wild plant that come later.
+        static FakeEntity creature, chest;
+        const auto others = [&]() {
+            creature = Creature(kCreatureName, 1200, 3);
+            chest = Container(kRandomChestName, 1201, 3.9);
+            chest.random = true;
+            plant = Entity(kPlantName, 1202, 2);
+            plant.inDol = plant.destroyOnLoot = true;
+            g_world.entities.insert(g_world.entities.begin(), &plant);
+            g_world.entities.push_back(&creature);
+            g_world.entities.push_back(&chest);
+        };
+        const auto othersDone = [&]() { return g_world.lootsOf[1200] == 1 && g_world.lootsOf[1201] == 1 && g_world.lootsOf[1202] == 1; };
+        const auto field = [&](std::uint32_t n, const char* a, const char* b) {
+            std::vector<FakeEntity> f; // the nearest first in every answer
+            for (std::uint32_t i = 0; i < n; ++i)
+                f.push_back(ripe(i % 2 == 0 ? a : b, 3000 + i, (i % 2 == 0 ? 1.0 : -1.0) * (0.3 + 7.0 / n * i)));
+            return f;
+        };
+        const auto gone = [&](std::uint32_t n) {
+            int count = 0;
+            for (std::uint32_t i = 0; i < n; ++i)
+                count += once(3000 + i) ? 1 : 0;
+            return count;
+        };
+
+        // All of them on the list, but for a few at the end.
+        {
+            std::vector<FakeEntity> f = field(300, kBerries, kBerries);
+            for (std::uint32_t i = 0; i < 10; ++i)
+                f.push_back(ripe(kMushroom, 3300 + i, 7.5));
+            start(f, true);
+            list = ListOf(0xDCF8790D);
+            g_itemList = &list;
+            Play(3000);
+            others();
+            Play(3000);
+            int mushrooms = 0;
+            for (std::uint32_t i = 0; i < 10; ++i)
+                mushrooms += once(3300 + i) ? 1 : 0;
+            CHECK(othersDone() && mushrooms == 10 && gone(300) == 0, "300 crops on the list: %d mushrooms, others %d/%d/%d", mushrooms, g_world.lootsOf[1200],
+                g_world.lootsOf[1201], g_world.lootsOf[1202]);
+            g_itemList = &g_emptyList;
+        }
+
+        // Full bag, and later there is room again: each crop had one event at most, the rest is harvested.
+        start(field(400, kBerries, kMushroom), true);
+        g_world.bagRoom = 0;
+        Play(30000);
+        {
+            const int before = g_world.loots;
+            CHECK(before > 256, "more events than the table has places (%d)", before);
+            g_world.bagRoom = 0xFFFFFFFF;
+            others();
+            Play(3000);
+            CHECK(othersDone(), "full bag, then room: the others go on (%d/%d/%d)", g_world.lootsOf[1200], g_world.lootsOf[1201], g_world.lootsOf[1202]);
+            Play(20000);
+            CHECK(before + gone(400) == 400 && g_world.loots == 400 + 3, "%d without room, then %d of 400", before, gone(400));
+        }
+
+        // The key again and again: what was only planned is forgotten.
+        start(field(500, kBerries, kMushroom), false);
+        {
+            std::uint32_t most = 0;
+            for (int i = 0; i < 20; ++i)
+            {
+                g_input.held = true;
+                Play(500);
+                g_input.held = false;
+                Play(150);
+                const std::uint32_t live = Me().crops.LiveCount(Me().PassClock());
+                most = live > most ? live : most;
+            }
+            CHECK(g_world.accepts > 0 && most <= 2 * kCropsAtOnce, "at most %u crops in the table", most);
+        }
+
+        // The others come first, also without a game tick, where only the pass itself counts events (1),
+        // and with one event per tick (2).
+        for (int tick = 0; tick < 3; ++tick)
+        {
+            start(field(450, kBerries, kMushroom), true);
+            g_frame.worldTracking = tick != 1;
+            g_eventsPerTick = tick == 2 ? 1 : 2;
+            Play(2000);
+            others();
+            Play(4000);
+            CHECK(othersDone(), "tick %d, field of 450: the others within 4 s (%d/%d/%d)", tick, g_world.lootsOf[1200], g_world.lootsOf[1201], g_world.lootsOf[1202]);
+            CHECK(gone(450) > 10, "and the harvest goes on");
+            g_frame.worldTracking = true;
+            g_eventsPerTick = 2;
+        }
+
+        // Far more that stays than ripe ones: seedlings, and crops in the box but out of reach.
+        for (int beyond = 0; beyond < 2; ++beyond)
+        {
+            std::vector<FakeEntity> f;
+            for (std::uint32_t i = 0; i < 2000; ++i)
+            {
+                f.push_back(ripe(kBerries, 4000 + i, beyond != 0 ? 8.2 + 0.0008 * i : -7.5 + 0.007 * i));
+                if (beyond == 0)
+                    f.back().guid = seedlingGuid;
+            }
+            for (std::uint32_t i = 0; i < 50; ++i)
+                f.push_back(ripe(kMushroom, 3000 + i, -3.0 + 0.1 * i));
+            start(f, true);
+            Play(8000);
+            CHECK(gone(50) == 50 && g_world.accepts == 50, "case %d, 2000 others first: %d of 50", beyond, gone(50));
+        }
+
+        // The player's own accept takes ours back and leads to nothing.
+        start({ ripe(kBerries, 1000, 1) }, true);
+        for (int i = 0; i < 200 && g_world.accepts < 1; ++i)
+            GameTick();
+        GameTick();
+        {
+            std::uint32_t current = 0;
+            std::memcpy(&current, crops[0].offer + 0x28, 4);
+            std::memcpy(crops[0].offer + 0x24, &current, 4);
+            ++current;
+            std::memcpy(crops[0].offer + 0x28, &current, 4);
+            Play(10000);
+            CHECK(once(1000) && g_world.accepts == 2, "his E after ours: harvested in the end (%d accepts, %d loot events)", g_world.accepts, g_world.loots);
+        }
+        // The game declines every accept: that ends.
+        start({ ripe(kBerries, 1000, 1) }, true);
+        g_world.ignoreAccepts = true;
+        Play(60000);
+        CHECK(g_world.accepts == kCropMaxAccepts && g_world.loots == 0, "declined: %d accepts", g_world.accepts);
+
+        // Another world.
+        start(field(100, kBerries, kMushroom), true);
+        Play(2000);
+        CHECK(Me().cropsOpen != 0 && Me().keyHeldMs != 0, "harvesting");
+        ResetPlayers();
+        CHECK(Me().cropsOpen == 0 && Me().keyHeldMs == 0 && Me().crops.LiveCount(Me().PassClock()) == 0, "another world: nothing is left");
+
+        // How the time of the key is counted.
+        {
+            static PlayerState p;
+            std::uint32_t now = 5000, calls = 0;
+            while (!HoldsKey(p, true, true, now) && calls < 100)
+                now += 300, ++calls;
+            CHECK(calls == 4, "slow server: one call counts for 100 ms at most (%u calls)", calls);
+            CHECK(HoldsKey(p, true, true, now += 300) && !HoldsKey(p, true, true, now += kKeyGapMs), "after a gap it starts again");
+            for (int i = 0; i < 10; ++i)
+                HoldsKey(p, true, true, now += 100);
+            CHECK(HoldsKey(p, true, true, now += 16) && !HoldsKey(p, true, false, now += 16) && !HoldsKey(p, true, true, now += 16),
+                "unknown = not held");
+        }
+        g_input = FakeInput{};
+        g_world.entities.clear();
+        SetUpPass();
     }
 
     // Allow-list, event fields, plants, lists, pass rules.
@@ -6419,10 +6762,10 @@ namespace
         {
             const LootTables::TemplateEntry& t = LootTables::kTemplates[i];
             const std::uint32_t* items = PlantItems(static_cast<std::uint16_t>(i));
-            CHECK(items == nullptr || (t.kind == LootTables::kKindPlant && (t.flags & LootTables::kFlagCrop) == 0 && items[0] != 0), "%s: only wild plants", t.name);
+            CHECK(items == nullptr || (t.kind == LootTables::kKindPlant && items[0] != 0), "%s: only plants", t.name);
             known += items != nullptr ? 1 : 0;
         }
-        CHECK(known == 247 && LootTables::kPlantItemsCount == 247 && PlantItems(0xFFFF) == nullptr, "the two bones pickups have more than one source of items");
+        CHECK(known == 272 && LootTables::kPlantItemsCount == 272 && PlantItems(0xFFFF) == nullptr, "the two bones pickups have more than one source of items");
         constexpr std::uint32_t kFibre = 0x3D29ABCA; // what the cattails give
         for (std::uint32_t listed : { 0u, kFibre, kOther })
         {
@@ -10682,10 +11025,13 @@ namespace
             fresh(distance);
             g_overlapSeen.store(1);
             CHECK(!r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, extension off for good after an overlap", distance);
-            // The key: everything, whatever the list says.
+            // The key: everything, whatever the list says, in every call between two extended ones.
             fresh(distance);
             g_input.held = true;
-            CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held", distance);
+            CHECK(r.Call(true, true) && r.Taken() == kTwigOnly, "%g m, key held, an extended call: the mod takes nothing that is on the list", distance);
+            fresh(distance);
+            g_input.held = true;
+            CHECK(!r.Call(false, true) && r.Taken() == kBoth, "%g m, key held", distance);
             g_uiOpen.store(1);
             CHECK(!r.Call(true, true) && r.Taken() == kBoth, "%g m, key held with a menu open", distance);
             // Not our player (yet), or the option is off: the game decides.
@@ -10723,6 +11069,18 @@ namespace
             CHECK(!r.Call(false, true) && r.Taken() == kTwigOnly, "%g m, on the list since a moment", distance);
             g_gates.between = nullptr;
         }
+        // The key doesn't make the reach smaller. What only the mod reaches is taken at once, never pulled.
+        for (float distance : { 3.0f, 6.0f, 8.0f })
+            for (const bool gate : { true, false })
+            {
+                fresh(distance);
+                g_input.held = true;
+                CHECK(r.Call(true, gate) && g_gates.steps[1].extended && g_gates.steps[1].cause == kCauseTaken && !g_gates.steps[1].pulled,
+                    "%g m, key held, second argument %d: the mod collects", distance, gate);
+                CHECK(!g_gates.steps[0].extended && r.Taken() == kTwigOnly, "%g m, key held: what is on the list isn't fetched from farther away", distance);
+                if (distance > 3.5f)
+                    CHECK(!r.Call(false, gate) && r.Taken() == 0, "%g m, key held, between two extended calls: the game's own reach", distance);
+            }
         // Switched off while the worker still says "go on": the game decides at once.
         fresh(0.3f);
         LootIdentity::g_active.store(false);
@@ -10808,6 +11166,7 @@ namespace
         float restDistance = 0.0f;               // of all but the first stack, 0 = the same
         int room = 56, stacks = 3;
         int arrives = 4;                         // game ticks from the event to the item in the bag
+        int nearArrives = 0;                     // the same for items under 0.5 m, 0 = the same
         int keyTicks = 0;                        // the key is held that long
         int stuck = -1;                          // this one never goes: its events are lost
         int stuckFirst = 0;                      // so many more that never go, before all others
@@ -10820,6 +11179,7 @@ namespace
     struct StackOutcome
     {
         int inBag = 0, onGround = 0, lost = 0;
+        int lostFar = 0;                         // of `lost`, from stacks that only the mod reaches
         int ticks = 0;                           // until the last one was in the bag
         int stuckEvents = -1;                    // of the one that had the fewest
         std::vector<int> bags;
@@ -10881,6 +11241,7 @@ namespace
                     continue;
                 o.bags[f.player] += fits;
                 o.lost += kStack - fits;
+                o.lostFar += f.item->distance > 3.5f ? kStack - fits : 0;
                 g_gates.items.erase(entity);
                 o.ticks = t;
             }
@@ -10901,7 +11262,7 @@ namespace
                             if (events >= 0)
                                 ++events;
                             else if (std::none_of(flying.begin(), flying.end(), [&](const Flying& f) { return f.item == before[i] && f.player == p; }))
-                                flying.push_back({ before[i], p, run.arrives });
+                                flying.push_back({ before[i], p, run.nearArrives > 0 && before[i]->distance < 0.5f ? run.nearArrives : run.arrives });
                         }
                     CHECK(!run.protect || key || taken <= 1, "one take per call (%d)", taken);
                     if (call > 0)
@@ -10962,6 +11323,98 @@ namespace
         // The key: what fits is taken, as in the game.
         const Outcome key = play(true, true, 0.3f, 16, 1);
         CHECK(key.inBag == 16 && key.lost == 24, "key held: the game's own rule (%d in the bag)", key.inBag);
+        // What only the mod reaches comes whole or not at all, also with the key held, and 10 times a second at most.
+        for (float distance : { 6.0f, 8.0f })
+        {
+            const int calls = g_gates.extendedCalls;
+            const Outcome whole = play(true, true, distance, kRoom, 3);
+            const int reached = g_gates.extendedCalls - calls; // in 60 ticks of 16 ms
+            CHECK(whole.lost == 0 && whole.inBag == kStack && whole.onGround == 2 * kStack, "%g m, key held: one stack in the bag, two on the ground, nothing lost (%d, %d, %d)",
+                distance, whole.inBag, whole.onGround, whole.lost);
+            CHECK(reached >= 5 && reached <= 10, "%g m, key held: %d extended calls, the others are the game's", distance, reached);
+        }
+        const int callsBefore = g_gates.extendedCalls;
+        const Outcome farAll = play(true, true, 6.0f, 5 * kStack, 5);
+        CHECK(g_gates.extendedCalls - callsBefore <= 10, "key held, items waiting: %d extended calls, every 100 ms at most", g_gates.extendedCalls - callsBefore);
+        CHECK(farAll.lost == 0 && farAll.inBag == 5 * kStack, "key held, 6 m: all five come (%d)", farAll.inBag);
+        // Few calls per second: the game still gets every second one with the key held, so E takes what the mod leaves.
+        for (const int ms : { 100, 300 })
+        {
+            StackRun run;
+            run.keyTicks = run.ticks;
+            run.room = 16;
+            run.stacks = 1;
+            run.step = [ms](int) { return ms; };
+            const Outcome part = PlayStacks(r, run);
+            CHECK(part.inBag == 16 && part.lost == 24, "key held, %d ms per call: the game takes what fits (%d in the bag)", ms, part.inBag);
+            const LootFilter::ItemFilter noStones = ListOf(kStone);
+            static GateItem listed, far6;
+            listed = r.Make(0.3f, kStone);
+            far6 = r.Make(6.0f, kStone + 1);
+            g_gates.items = { &listed, &far6 };
+            g_gates.room = -1;
+            r.NewWorld();
+            g_itemList = &noStones;
+            g_input.held = true;
+            int taken[4] = {};
+            for (int& bits : taken)
+            {
+                r.Tick(true);
+                bits = r.Taken();
+                if ((bits & 2) != 0)
+                    g_gates.items = { &listed }; // the far one is in the bag before the next call
+                FakeTicks::now += ms;
+            }
+            CHECK(taken[0] == 2 && (taken[1] & 1) != 0, "key held, %d ms per call: the far item with the first call, the listed one with the second (%d, %d)", ms,
+                taken[0], taken[1]);
+            CHECK((taken[2] & 1) == 0 && (taken[3] & 1) != 0, "key held, %d ms per call: and so on in turn (%d, %d)", ms, taken[2], taken[3]);
+            g_input.held = false;
+            g_itemList = &g_emptyList;
+        }
+        // Many far items one after the other: E still takes a listed item at the feet right after the first of them.
+        for (const int ms : { 16, 33, 50, 100, 300 })
+            for (const int arrives : { 1, 2, 4, 7, 8 })
+            {
+                constexpr int kFar = 12;
+                const LootFilter::ItemFilter noStones = ListOf(kStone);
+                static GateItem ground[kFar + 1];
+                g_gates.items.clear();
+                for (int i = 0; i <= kFar; ++i)
+                {
+                    ground[i] = i == 0 ? r.Make(0.3f, kStone) : r.Make(6.0f, kStone + 1);
+                    g_gates.items.push_back(&ground[i]);
+                }
+                g_gates.room = -1;
+                r.NewWorld();
+                g_itemList = &noStones;
+                g_input.held = true;
+                int lands[kFar + 1] = {}, listedAt = -1, firstIn = -1;
+                for (int t = 1; t <= 400 && g_gates.items.size() > 0; ++t)
+                {
+                    for (int i = 0; i <= kFar; ++i)
+                        if (lands[i] == t)
+                        {
+                            g_gates.items.erase(std::find(g_gates.items.begin(), g_gates.items.end(), &ground[i]));
+                            firstIn = firstIn < 0 ? t : firstIn;
+                        }
+                    const std::vector<GateItem*> before = g_gates.items;
+                    r.Tick(true);
+                    for (std::size_t i = 0; i < before.size(); ++i)
+                    {
+                        const std::ptrdiff_t n = before[i] - ground;
+                        if (g_gates.steps[i].cause != kCauseTaken || lands[n] != 0)
+                            continue;
+                        lands[n] = t + arrives;
+                        listedAt = n == 0 ? t : listedAt;
+                    }
+                    FakeTicks::now += ms;
+                }
+                CHECK(listedAt > 0 && listedAt <= firstIn + 1, "key held, %d ms per call, %d calls to the bag: the listed one at the feet with call %d (first one in the bag: %d)", ms,
+                    arrives, listedAt, firstIn);
+                CHECK(g_gates.items.empty(), "key held, %d ms per call, %d calls to the bag: all of them came (%d left)", ms, arrives, static_cast<int>(g_gates.items.size()));
+                g_input.held = false;
+                g_itemList = &g_emptyList;
+            }
         // With a menu or the map open, and with every row off, the game picks up by itself: whole stacks, one per call.
         for (const bool menu : { true, false })
         {
@@ -11189,7 +11642,7 @@ namespace
         option(false);
         CHECK(extended(0), "option off, no key: the mod collects");
         g_input.held = true;
-        CHECK(!extended(1) && !extended(0), "key held: loose items are the game's own work");
+        CHECK(extended(1) && extended(0), "key held: the mod still collects from farther away");
         g_input.held = false;
 
         // Not readable: as if the key were held, and only the loose items go off, for good.
@@ -11413,6 +11866,88 @@ namespace
         LooseRig r(plan);
         if (!r.rig.ok)
             return;
+        // The key is held, the mod has taken one from 6 m, and another one lies at the player's feet. Each
+        // fits alone. The game's take waits, so the mod's stack comes whole, also if the near one is faster.
+        for (const int ms : { 16, 100, 300 })
+        {
+            StackRun run;
+            run.distance = 6.0f;
+            run.restDistance = 0.3f;
+            run.stacks = 2;
+            run.arrives = 8;
+            run.nearArrives = 2;
+            run.keyTicks = run.ticks;
+            run.step = [ms](int) { return ms; };
+            const StackOutcome o = PlayStacks(r, run);
+            CHECK(o.lostFar == 0 && o.inBag == 56, "key held, %d ms: the far stack comes whole, then the game takes what fits (%d lost of it, %d in the bag)", ms,
+                o.lostFar, o.inBag);
+            run.keyTicks = 4;
+            const StackOutcome up = PlayStacks(r, run);
+            CHECK(up.lost == 0 && up.inBag == kStack && up.onGround == kStack, "the key goes up meanwhile, %d ms: nothing lost (%d, %d, %d)", ms, up.inBag,
+                up.onGround, up.lost);
+            // The far one never goes: the near ones wait for it once, not again and again.
+            run.keyTicks = run.ticks = 400;
+            run.stuckFirst = 1;
+            run.stacks = 5;
+            run.room = 6 * kStack;
+            const StackOutcome stuck = PlayStacks(r, run);
+            const int wait = static_cast<int>(kTakeWaitMs) / (std::min)(ms, static_cast<int>(kTakeTickMs)) + 1;
+            CHECK(stuck.lost == 0 && stuck.inBag == 5 * kStack && stuck.ticks <= wait + 12, "key held, %d ms, the far one never goes: the near ones came in %d ticks", ms,
+                stuck.ticks);
+        }
+        // One that never goes at the player's feet, taken by the game again and again: the far ones still come.
+        for (const int ms : { 16, 100, 300 })
+        {
+            const int wait = static_cast<int>(kTakeWaitMs) / (std::min)(ms, static_cast<int>(kTakeTickMs)) + 1;
+            StackRun run;
+            run.distance = 0.3f;
+            run.restDistance = 6.0f;
+            run.stuckFirst = 1;
+            run.stacks = 3;
+            run.room = 4 * kStack;
+            run.keyTicks = run.ticks = 3 * (wait + 20);
+            run.step = [ms](int) { return ms; };
+            const StackOutcome o = PlayStacks(r, run);
+            CHECK(o.lost == 0 && o.inBag == 3 * kStack, "key held, %d ms, a near one never goes: the far ones came (%d of 3 in %d ticks)", ms, o.inBag / kStack,
+                o.ticks);
+            run.room = 56;
+            const StackOutcome little = PlayStacks(r, run);
+            CHECK(little.lost == 0 && little.inBag == kStack, "and with little room one of them, whole (%d in the bag, %d lost)", little.inBag, little.lost);
+        }
+        // The record alone.
+        {
+            constexpr std::uint32_t kFar = 1, kNear = 2;
+            const TakeWait::ExistsFn there = [](const void*, std::uint32_t) { return true; }, gone = [](const void*, std::uint32_t) { return false; };
+            std::uint32_t tick = 1, now = 1000;
+            const auto next = [&](TakeWait& w) { w.Tick(++tick, true, now += 50); };
+            TakeWait w;
+            next(w);
+            CHECK(!w.WaitsForMod(kNear, there, nullptr), "nothing on its way");
+            w.Took(kFar, false);
+            next(w);
+            CHECK(!w.WaitsForMod(kNear, there, nullptr), "the game doesn't wait for its own takes");
+            w.Took(kFar, true);
+            next(w);
+            w.Took(kFar, false);
+            CHECK(!w.WaitsForMod(kFar, there, nullptr) && w.WaitsForMod(kNear, there, nullptr), "the mod's take, also if the game takes the same item again");
+            bool waits = false;
+            CHECK(!w.MayTake(kFar, there, nullptr, waits), "no second event of the mod while the game's take waits");
+            int ticks = 0;
+            for (; ticks < 100 && w.WaitsForMod(kNear, there, nullptr); ++ticks)
+            {
+                w.Took(kFar, false);
+                next(w);
+            }
+            CHECK(ticks >= 19 && ticks <= 21, "a second at most (%d ticks)", ticks);
+            w.Took(kNear, false);
+            next(w);
+            CHECK(!w.MayTake(kFar, there, nullptr, waits) && !waits, "and then the mod leaves the item for a while");
+            TakeWait v;
+            next(v);
+            v.Took(kFar, true);
+            next(v);
+            CHECK(!v.WaitsForMod(kNear, gone, nullptr) && !v.WaitsForMod(kNear, there, nullptr), "it is in the bag: no wait");
+        }
         const auto whole = [&](const StackRun& run, const char* what, int number) {
             const StackOutcome o = PlayStacks(r, run);
             CHECK(o.lost == 0 && o.inBag == kStack && o.onGround == 2 * kStack, "%s %d, %g m: one stack in the bag, nothing lost (%d, %d, %d)", what, number,
@@ -11592,6 +12127,98 @@ namespace
     }
 
     // Corpses, chests and plants: the passes of two players in one world.
+    // Two players at a field.
+    void TestTwoPlayersCrops()
+    {
+        using namespace LootRuntime;
+        using namespace LootInteract;
+        SetUpPass();
+        const ManyPlayers many;
+        static constexpr std::uint32_t kA = 7, kB = 8;
+        static std::vector<FakeEntity> crops;
+        static FakeEntity chest;
+        const auto reset = [&](std::uint32_t n) {
+            crops.clear();
+            for (std::uint32_t i = 0; i < n; ++i)
+            {
+                crops.push_back(Entity(i % 2 == 0 ? "T2_Plant_Growth_BerryBush_3_harvest" : "T1_Plant_Growth_Mushroom_2_harvest", 3000 + i, -7.5 + 15.0 / n * i));
+                crops.back().inDol = crops.back().destroyOnLoot = true;
+            }
+            std::vector<FakeEntity*> all;
+            for (FakeEntity& e : crops)
+                all.push_back(&e);
+            StartWorld(all);
+            g_worldGeneration.store(1);
+            g_wishes.assign(2, Wish{});
+            for (int i = 0; i < 2; ++i)
+            {
+                Wish& w = g_wishes[i];
+                w.player = i == 0 ? kA : kB;
+                w.policy.sessionKey = 0xA0u + i;
+                w.policy.rows = LootCore::kGround | LootCore::kWorldChests;
+                w.policy.radius[0] = w.policy.radius[3] = 8.0f;
+                w.policy.filter = &g_emptyList;
+            }
+        };
+        // Passes of both in the same game ticks. alternate = who comes first changes, otherwise A.
+        const auto play = [&](int ticks, bool alternate, bool harvestB) {
+            for (int t = 0; t < ticks; ++t)
+            {
+                ++g_world.tick;
+                g_world.now += 100;
+                for (std::size_t i = 0; i < g_world.entities.size();)
+                {
+                    FakeEntity* e = g_world.entities[i];
+                    if (e->removeIn > 0 && --e->removeIn == 0)
+                        g_world.entities.erase(g_world.entities.begin() + i);
+                    else
+                        ++i;
+                }
+                g_ring.Record(kA, GetTickCount(), g_playerAt);
+                g_ring.Record(kB, GetTickCount(), g_playerAt);
+                for (int i = 0; i < 2; ++i)
+                {
+                    const std::uint32_t player = (i == 0) == (!alternate || t % 2 == 0) ? kA : kB;
+                    g_rights.player = player;
+                    const LootCore::MagnetCall call = PassCall(g_world.now, g_world.tick, player);
+                    LootCore::PlayerPolicy policy;
+                    if (g_policy(call, policy) != LootCore::kCollect)
+                        continue;
+                    PlayerState* state = FindPlayer(player, policy.sessionKey, g_world.now);
+                    g_fakeClockUs = g_world.now * 1000ull;
+                    InteractPass(call, policy, *state, true, player == kA || harvestB);
+                    ProcessAccepts(player);
+                    ProcessLoots(player);
+                    CheckResults(call, *state);
+                }
+                ProcessRolls();
+            }
+        };
+        for (const bool alternate : { false, true })
+        {
+            reset(120);
+            play(400, alternate, true);
+            int harvested = 0;
+            for (std::uint32_t i = 0; i < 120; ++i)
+                harvested += g_world.lootsOf[3000 + i] == 1 && Bag(3100 + i) == 5 ? 1 : 0;
+            CHECK(harvested == 120 && g_world.entities.empty(), "both hold the key: each crop once (%d of 120)", harvested);
+
+            // B wants only a chest, and A's harvest uses up every event it gets.
+            reset(300);
+            play(20, alternate, false);
+            chest = Container(kRandomChestName, 1201, 3.5);
+            chest.random = true;
+            g_wishes[0].policy.rows = LootCore::kGround;
+            g_world.entities.push_back(&chest);
+            const int before = g_world.loots;
+            play(30, alternate, false);
+            CHECK(g_world.lootsOf[1201] == 1, "the other player's chest within 3 s");
+            CHECK(g_world.loots - before > 10, "and the harvest goes on (%d)", g_world.loots - before);
+        }
+        g_world.entities.clear();
+        SetUpPass();
+    }
+
     void TestTwoPlayersPass()
     {
         using namespace LootRuntime;
@@ -12047,6 +12674,7 @@ int main(int argc, char** argv)
     TestSettingsVersions();
     TestToggles();
     TestInteractPass();
+    TestHeldKeyCrops();
     TestBodies();
     TestPassRules();
     TestCorpseTraces();
@@ -12155,6 +12783,7 @@ int main(int argc, char** argv)
     TestTwoPlayersLoose(plan);
     TestTakeWait(plan);
     TestTwoPlayersPass();
+    TestTwoPlayersCrops();
     TestClientPolicy();
     TestIdentityStub();
     TestThreadFreeze();

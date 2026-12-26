@@ -9,7 +9,7 @@
         "de": "Automatisches Sammeln auf diesem Server"
       },
       "help": {
-        "de": "Gilt nur für Spieler, die du unter „Freigaben“ auf ihren Wunsch freigegeben hast."
+        "de": "Gilt nur für Spieler, die du unter „Für wen?“ einschaltest."
       },
       "default": false,
       "live": true
@@ -19,10 +19,10 @@
       "key": "observe_only",
       "type": "bool",
       "label": {
-        "de": "Nur beobachten"
+        "de": "Nur prüfen, nichts einsammeln"
       },
       "help": {
-        "de": "Der Mod prüft nur, ob er zu dieser Version des Servers passt. Er ändert und sammelt nichts."
+        "de": "Die Mod prüft nur, ob sie zu dieser Version des Servers passt. Sie ändert und sammelt nichts."
       },
       "default": false,
       "live": true

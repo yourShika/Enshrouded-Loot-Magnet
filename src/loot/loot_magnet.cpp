@@ -95,7 +95,7 @@ namespace LootRuntime
             LootCore::MagnetCall call;
             std::uint64_t sessionKey;
             PlayerTakes* takes;   // nullptr = no entry: with the whole-stack rule nothing is taken in this call
-            bool noteOnly;        // the key is held: the game decides alone, but its takes are remembered
+            bool noteOnly;        // the key is held and the call isn't extended: the game decides, but its takes are remembered and wait for the mod's
             bool held;            // an item had to wait in this call
         };
         Watch g_watches[LootPatch::kWatchSlots];
@@ -196,12 +196,17 @@ namespace LootRuntime
         return rights;
     }
 
+    bool InputKnown()
+    {
+        return g_fns.keyHeld != nullptr && g_offsets.playerOptions != 0 && g_offsets.keyInput != 0 &&
+            g_inputOff.load(std::memory_order_relaxed) == 0;
+    }
+
     void ReadInput(const void* record, LootCore::MagnetCall& call)
     {
         call.interactHeld = true;
         call.autoCollect = false;
-        if (g_fns.keyHeld == nullptr || g_offsets.playerOptions == 0 || g_offsets.keyInput == 0 ||
-            g_inputOff.load(std::memory_order_relaxed) != 0)
+        if (!InputKnown())
             return;
         __try
         {
@@ -723,11 +728,42 @@ namespace LootRuntime
         return false;
     }
 
-    void TakeWait::Took(std::uint32_t id)
+    bool TakeWait::WaitsForMod(std::uint32_t id, ExistsFn exists, const void* world)
     {
+        if (m_id == 0 || m_id == id || !m_byMod)
+            return false;
+        if (!exists(world, m_id))
+        {
+            m_id = 0;
+            return false;
+        }
+        if (m_waitedMs >= kTakeWaitMs)
+        {
+            Leave();
+            return false;
+        }
+        m_wanted = m_gameWaits = true;
+        return true;
+    }
+
+    bool TakeWait::GameTurn(ExistsFn exists, const void* world)
+    {
+        if (!m_gameWaits || (m_id != 0 && m_waitedMs < kTakeWaitMs && exists(world, m_id)))
+            return false;
+        m_gameWaits = false;
+        return true;
+    }
+
+    void TakeWait::Took(std::uint32_t id, bool byMod)
+    {
+        const bool same = m_id == id;
+        if (!same || !m_wanted)
+        {
+            m_waitedMs = 0;
+            m_wanted = false;
+        }
+        m_byMod = byMod || (same && m_byMod);
         m_id = id;
-        m_waitedMs = 0;
-        m_wanted = false;
         m_tookNow = true;
     }
 
@@ -1105,7 +1141,7 @@ namespace
 
     // The list and the whole-stack rule for the call that starts now, also with a menu open or every
     // row off (kFilterOnly). nullptr: the game's own work. The player's key decides alone, whatever
-    // his list says; then only the game's takes are remembered for the time after it.
+    // his list says; then the game's takes are only remembered, and wait for one of the mod's (extended calls: RulesFor).
     Watch* BeginWatch(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, LootCore::Decision decision,
         LootPatch::StubData* data)
     {
@@ -1129,6 +1165,17 @@ namespace
         }
         g_watchFull.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
+    }
+
+    // An extended call always goes by the mod's rules, also with the key held: the game would pull what
+    // only the mod reaches, and take a part of a stack. The next call is the game's again.
+    void RulesFor(Watch& watch, LootPatch::StubData* data)
+    {
+        if (!watch.noteOnly)
+            return;
+        watch.noteOnly = false;
+        if (g_protectStacks.load(std::memory_order_relaxed) != 0)
+            InterlockedExchange(&data->wholeOnly[&watch - g_watches], static_cast<LONG>(GetCurrentThreadId()));
     }
 
     void EndWatch(Watch* watch, LootPatch::StubData* data)
@@ -1187,10 +1234,10 @@ namespace
         return false;
     }
 
-    void NoteTake(Watch& watch, std::uint32_t id)
+    void NoteTake(Watch& watch, std::uint32_t id, bool byMod)
     {
         if (watch.takes != nullptr)
-            watch.takes->wait.Took(id);
+            watch.takes->wait.Took(id, byMod);
     }
 
     // Classification reads on first sight (hook A, inside the magnet).
@@ -1393,7 +1440,7 @@ extern "C" int LootNearDecision(std::uint32_t id)
         {
             decision = 1;
             if (watch != nullptr)
-                NoteTake(*watch, id);
+                NoteTake(*watch, id, true);
             if (entry->reasons != 0)
             {
                 // It was left for this reason before: what helped is worth a line.
@@ -1431,9 +1478,18 @@ extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float dis
         return 2;
     if (watch->noteOnly)
     {
-        // The game takes several at once and works them off in their order, so the last one counts.
         if (distance < kNearTakeM)
-            NoteTake(*watch, id);
+        {
+            // canTake doesn't see what the mod has just taken, and that would lose its rest.
+            if (g_protectStacks.load(std::memory_order_relaxed) != 0 && watch->takes != nullptr &&
+                watch->takes->wait.WaitsForMod(id, &StillThere, watch->call.context))
+            {
+                g_counters.heldBack.fetch_add(1, std::memory_order_relaxed);
+                return 0;
+            }
+            // The game takes several at once and works them off in their order, so the last one counts.
+            NoteTake(*watch, id, false);
+        }
         return 2;
     }
     const int extended = LootNearDecision(id);
@@ -1459,7 +1515,7 @@ extern "C" int LootHookN(void* record, void* entity, std::uint32_t id, float dis
     {
         if (!MayTakeNow(*watch, id))
             return 0;
-        NoteTake(*watch, id);
+        NoteTake(*watch, id, false);
     }
     return 2;
 }
@@ -1472,12 +1528,15 @@ namespace
     // Owner flag held. Prepares everything the stubs and hooks A and N use for one extended call.
     // False: not now, and nothing is changed.
     bool BeginExtendedCall(const LootCore::MagnetCall& call, const LootCore::PlayerPolicy& policy, LootInteract::PlayerState& player,
-        LootPatch::StubData* data)
+        LootPatch::StubData* data, bool gameTurn)
     {
-        // While the player holds the key, loose items are the game's own work.
+        // With the key held, the calls in between are the game's own work, so never more often than
+        // kExtIntervalMs and never two in a row, however slow the calls come, nor when the game has its turn.
+        const bool again = call.interactHeld && (player.lastCallExt || gameTurn);
+        player.lastCallExt = false;
         const bool due = call.nowMs - player.lastExtTick >= kExtIntervalMs ||
-            (player.itemsWait && g_frame.worldTracking && call.gameTick - player.lastExtGameTick >= kHeldExtTicks);
-        if (call.interactHeld || (policy.rows & (kRowGroundBit | kRowDropsBit)) == 0 || !due)
+            (!call.interactHeld && player.itemsWait && g_frame.worldTracking && call.gameTick - player.lastExtGameTick >= kHeldExtTicks);
+        if (again || !InputKnown() || (policy.rows & (kRowGroundBit | kRowDropsBit)) == 0 || !due)
             return false;
         player.lastExtTick = call.nowMs;
         player.lastExtGameTick = call.gameTick;
@@ -1510,6 +1569,7 @@ namespace
             EndExtendedCall(data, false);
             return false;
         }
+        player.lastCallExt = true;
         return true;
     }
 
@@ -1545,9 +1605,13 @@ namespace
                 ResetWorldTables(call.world);
             LootInteract::PlayerState* player =
                 decision == LootCore::kCollect ? LootInteract::FindPlayer(call.playerId, policy.sessionKey, call.nowMs) : nullptr;
+            const bool gameTurn = call.interactHeld && watch != nullptr && watch->takes != nullptr &&
+                watch->takes->wait.GameTurn(&StillThere, call.context);
             extended = player != nullptr && watch != nullptr && g_overlapSeen.load(std::memory_order_relaxed) == 0 &&
-                g_looseFaults.load(std::memory_order_relaxed) == 0 && BeginExtendedCall(call, policy, *player, data);
-            if (!extended)
+                g_looseFaults.load(std::memory_order_relaxed) == 0 && BeginExtendedCall(call, policy, *player, data, gameTurn);
+            if (extended)
+                RulesFor(*watch, data);
+            else
                 Disown();
         }
         const std::uint64_t magnetStart = timing ? QpcNow() : 0;

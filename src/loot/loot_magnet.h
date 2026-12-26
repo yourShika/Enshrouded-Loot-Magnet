@@ -182,6 +182,7 @@ namespace LootRuntime
     // MagnetCall::interactHeld and autoCollect, as the magnet itself reads them (CONTRACTS.md 8.4).
     // Its second argument is no help: with the option on, it is set without any key. Unknown = key
     // held, option off: then loose items are left to the game.
+    bool InputKnown(); // the key can be read; else it counts as held
     void ReadInput(const void* record, LootCore::MagnetCall& call);
 
     // ---- debug counters (relaxed) ----
@@ -190,7 +191,7 @@ namespace LootRuntime
         std::atomic<std::uint32_t> clsDrop{ 0 }, clsGround{ 0 }, clsVanillaOnly{ 0 };
         std::atomic<std::uint32_t> takenExt{ 0 }, repeatSkipped{ 0 }, capped{ 0 };
         std::atomic<std::uint32_t> accept{ 0 }, loot{ 0 }, allocFailed{ 0 };
-        std::atomic<std::uint32_t> chestHit{ 0 }, lockedSkip{ 0 }, corpseHit{ 0 }, plantHit{ 0 }, cropRefused{ 0 };
+        std::atomic<std::uint32_t> chestHit{ 0 }, lockedSkip{ 0 }, corpseHit{ 0 }, plantHit{ 0 }, cropRefused{ 0 }, cropSent{ 0 };
         std::atomic<std::uint32_t> queryResults{ 0 }, budgetStops{ 0 };
         std::atomic<std::uint32_t> lockQueries{ 0 };   // RandomLootLock queries (only near an event)
         std::atomic<std::uint32_t> dropsYielded{ 0 };  // DROP items with another player near, not extended
@@ -210,7 +211,7 @@ namespace LootRuntime
     constexpr int kResults = 8;                   // LootInteract::Result
     struct RowTotals
     {
-        std::atomic<std::uint32_t> found{ 0 };    // rows 1/2: loose items first extended (in reach); others: entities first tracked
+        std::atomic<std::uint32_t> found{ 0 };    // rows 1/2: loose items first extended (in reach); others: entities first tracked (crops: accepted)
         std::atomic<std::uint32_t> accepts{ 0 };  // accepts sent (plants, corpses, chests)
         std::atomic<std::uint32_t> sent{ 0 };     // loot events sent or let through for this row
         std::atomic<std::uint32_t> results[kResults]{}; // ... by result; each one has exactly one, at the latest after about 2 s
@@ -570,7 +571,12 @@ namespace LootRuntime
         void Tick(std::uint32_t gameTick, bool counted, std::uint32_t now);
         // May this item be taken now? waits = no, because of another one that is on its way.
         bool MayTake(std::uint32_t id, ExistsFn exists, const void* world, bool& waits);
-        void Took(std::uint32_t id); // an event was sent: the wait starts
+        // The key is held and the game takes this item by itself: only a take of the mod holds it up.
+        bool WaitsForMod(std::uint32_t id, ExistsFn exists, const void* world);
+        // Once after such a wait: this call is the game's, or the mod's takes follow each other and it never gets its item.
+        bool GameTurn(ExistsFn exists, const void* world);
+        // An event was sent: the wait starts, or goes on if the game takes the same item again while another one waits.
+        void Took(std::uint32_t id, bool byMod);
 
     private:
         std::uint32_t m_id = 0;       // 0 = nothing on its way
@@ -581,6 +587,8 @@ namespace LootRuntime
         std::uint32_t m_askedMs = 0;  // m_clockMs when an item that is not in m_left asked
         bool m_wanted = false;        // another item waits for it: no further event for it, or the wait never ends
         bool m_tookNow = false;       // in this call
+        bool m_byMod = false;         // the mod took it, maybe the game as well
+        bool m_gameWaits = false;     // WaitsForMod held the game up
         struct Left
         {
             std::uint32_t id, ms, pauseMs; // ms = m_clockMs when its wait ended

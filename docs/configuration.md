@@ -1,14 +1,15 @@
 # Configuration
 
-The switches and the exclusion list belong into the menu (**F9**). Everything else is in the launcher of the Enshrouded
-Modloader under *Einstellungen*, or in the files below. The mod reads them again about once a second, so a change needs no restart.
+The switches and the exclusion list belong into the menu (**F9**). Everything else is in ESL Loader under *Einstellungen* (settings)
+next to the mod, or in the files below. The exclusion list is there too, as *Nie einsammeln* (never pick up). The mod reads the files
+again about once a second, so a change needs no restart.
 
 ## Where the files are
 
 | Loader | Folder |
 |---|---|
 | Shroudtopia | `mods\loot_mod\` in the Enshrouded folder |
-| Enshrouded Modloader | `esl\config\<profile>\loot_mod\` in the Enshrouded folder |
+| ESL Loader | `esl\config\<profile>\loot_mod\` in the Enshrouded folder |
 
 | File | Contents |
 |---|---|
@@ -26,7 +27,7 @@ The rows are the four switches of the menu, from top to bottom.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ground_pickables` | `false` | Row 1: everything loose on the ground, and wild plants |
+| `ground_pickables` | `false` | Row 1: everything loose on the ground, and wild plants; ripe crops while you hold E |
 | `mined_drops` | `true` | Row 2: drops of what is mined or chopped |
 | `enemy_corpses` | `true` | Row 3: the loot of defeated enemies |
 | `world_chests` | `false` | Row 4: unlocked world chests and containers |
@@ -77,7 +78,7 @@ Version 1.0.0 can still read this file. When it saves, it drops the keys it does
 
 ## `loot_exclusions.json`
 
-Use the menu or the launcher for the list. The file holds at most 1024 items, and only the `id` of each one counts. The mod keeps a
+Use the menu or ESL Loader (*Nie einsammeln*) for the list. The file holds at most 1024 items, and only the `id` of each one counts. The mod keeps a
 last good copy next to it (`loot_exclusions.json.bak`). A damaged list never counts as empty: the mod uses that copy, or it collects
 nothing until the list is repaired.
 

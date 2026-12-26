@@ -7,11 +7,12 @@ What the mod leaves alone, and why. The rows are the four switches of the menu, 
 - Corpses and chests can only be taken as a whole. If one item in them is on the list, **everything stays in them**. The game rolls
   random loot only when a corpse or chest is opened, so the mod may have to open it first; it then takes nothing. The same source is
   not tried again in this session, even if you change the list later. E works.
-- For wild plants the mod knows what each one gives. Those it doesn't know are left while the list has entries.
+- For plants the mod knows what each one gives. Those it doesn't know are left while the list has entries.
 - What can't be read counts as excluded while the list has entries.
 - An item that is already flying to you when you add it still arrives.
 - Until the mod has recognised your player after loading, the game's own pickup is not filtered.
-- While you **hold E**, loose items follow only the game's own rules.
+- While you **hold E**, the game also picks up excluded loose items, within its own reach (3.5 m). The mod never fetches them from
+  farther away.
 - A damaged list never counts as empty: the mod uses the last good copy, or collects nothing.
 - If the mod can't read the interact key (never seen), the list no longer holds for the game's own pickup until you restart the game.
   The menu then shows an error on the first two switches.
@@ -37,8 +38,16 @@ What the mod leaves alone, and why. The rows are the four switches of the menu, 
 - Stones and twigs close to a base are not picked up (the game skips them there).
 - Thrown torches, taming bait, item stacks with their own inventory and live fish are left to the game.
 - **Stacks that fit only partly:** the game takes what fits, and the rest can be lost. The mod prevents that, also while a menu or the
-  map is open and with every switch off. The game's rule applies while you hold E, until the mod has recognised your player after
-  loading, and always to items that the game itself throws to you.
+  map is open and with every switch off. The game's rule applies within the game's own reach (3.5 m) while you hold E, until the mod
+  has recognised your player after loading, and always to items that the game itself throws to you.
+
+## Plants (row 1)
+
+- **Ripe crops** (25 kinds, such as berry bushes and mushrooms) are harvested only while you hold E, from about half a second on, within
+  the radius of row 1. Growing ones stay. The mod can't see whose field it is; the rights you have there count.
+- Fruit trees that you have planted (hazelnut, date, banana, coconut, coffee) are left to you.
+- If your bag is full, a crop keeps what doesn't fit. The mod doesn't try the same one again in this session; take it with E.
+- If the mod can't read the interact key, it harvests no crops.
 
 ## Corpses (row 3)
 

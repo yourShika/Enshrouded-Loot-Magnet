@@ -2,9 +2,15 @@
 
 The loot mod now stands alone, has an exclusion list and empties corpses without the old wait. It runs
 with [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also with the
-Enshrouded Modloader.
+ESL Loader.
 
-**Not tested in a world yet.** The offline tests pass, and the game starts with it up to the main menu; everything below still needs a session in the game.
+**How far it is tested:** all offline tests pass, and it was played for several hours alone in a world of its own, with
+ESL Loader. Harvesting with E held was only tried briefly in the game. Not tried in the game: the package for
+Shroudtopia, and the package for servers with real players. Linux, Wine, Proton and AMP are not tested. Back up your
+world first.
+
+**New license:** from 2.0.0 on, free for non-commercial use only. Selling it or any other commercial use needs the prior
+written permission of yourShika, see `LICENSE`. Version 1.0.0 stays under the MIT License.
 
 ## What is new
 
@@ -15,13 +21,16 @@ Enshrouded Modloader.
 - **Corpses at once.** A corpse that is ready when you reach it is opened in the third game tick (before:
   after 1 second). The nearest one goes first, and one that is not ready no longer holds up the others.
   In the offline simulation, 30 corpses at once took 0.9 s instead of 4.2 s.
+- **Harvesting with E held.** With the first switch on, hold E and the ripe crops around you are harvested, such
+  as berry bushes and mushrooms. Growing ones stay. AutolootCoop could do this, 1.0.0 could not.
 - **No half stacks.** A loose stack that does not fit completely stays on the ground, also with a menu open
   or every switch off. Before, the rest of it could be lost. Holding E still takes what fits.
 - **Loose items on shelves** (`shelf_rays`, off, trial): more tries to see an item behind an edge.
 - **Reasons in the log.** One line per corpse and chest with all times, and one line per loose item
   that was left, with the reason.
-- **Better with friends.** Mined drops are left when another player is within 15 m. While you hold E, loose
-  items follow only the game's own rules.
+- **Better with friends.** Mined drops are left when another player is within 15 m.
+- **Holding E** adds the game's own pickup within 3.5 m, excluded items too. The mod keeps collecting within
+  your radius.
 - **Package for dedicated servers** (experimental): collects only for players that the admin has enabled at
   their request.
 
@@ -36,7 +45,7 @@ that die in front of you; a wait above 1 second is taken over once. All other se
 | File | For |
 |---|---|
 | `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` | extract into the game folder |
-| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | install with the launcher of the Enshrouded Modloader |
+| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | drag it into the window of ESL Loader (0.11.0 or newer) |
 | `Enshrouded-Loot-Magnet-Server-v2.0.0-esl.zip` | the same for a dedicated server |
 
 Each zip has a German guide. The SHA-256 is in the `.sha256.txt` file next to it. Remove AutolootCoop first.

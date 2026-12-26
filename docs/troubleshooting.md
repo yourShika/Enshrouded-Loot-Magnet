@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The quickest check: the launcher of the Enshrouded Modloader shows for each mod whether it runs and what else is going on. With
+The quickest check: ESL Loader shows on its page *Mods* whether each mod runs and what else is going on. With
 Shroudtopia, look at the menu (**F9**) and the log.
 
 ## Messages in the menu
@@ -51,7 +51,7 @@ Quit the game and move these files out of the Enshrouded folder into a backup fo
 | Loader | File in the Enshrouded folder |
 |---|---|
 | Shroudtopia | `shroudtopia.log` |
-| Enshrouded Modloader | `esl\logs\esl-client.log` |
+| ESL Loader | `esl\logs\esl-client.log`, or *Hilfe › Protokoll* (help, log) in its window |
 
 All lines of the mod begin with `[Loot]`. After a start there should be:
 

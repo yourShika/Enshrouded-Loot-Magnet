@@ -815,7 +815,7 @@ namespace
         };
         const std::uint32_t broken = ~LootSettings::EditableMask(w.reasons) & ((1u << kRows) - 1u);
         if (w.conflict)
-            set(ESL_STATUS_CONFLICT, "Ein anderer Mod sammelt schon automatisch ein, zum Beispiel AutolootCoop. Bitte nur einen davon benutzen.");
+            set(ESL_STATUS_CONFLICT, "Eine andere Mod sammelt schon automatisch ein, zum Beispiel AutolootCoop. Bitte nur eine davon benutzen.");
         else if (w.engine.entryFaults != 0)
             set(ESL_STATUS_FAILED, "Es ist ein Fehler aufgetreten. Das automatische Einsammeln ist aus, bis das Spiel neu startet.");
         else if (w.armFailed || w.identityFailed)

@@ -19,7 +19,7 @@ body:
     attributes:
       label: Loader
       options:
-        - Enshrouded Modloader
+        - ESL Loader
         - Shroudtopia
         - Another one, or not sure
     validations:
@@ -28,7 +28,7 @@ body:
     id: loader-version
     attributes:
       label: Version of the loader
-      placeholder: Enshrouded Modloader 0.9.0, Shroudtopia 0.1.1
+      placeholder: ESL Loader 0.11.0, Shroudtopia 0.1.1
     validations:
       required: true
   - type: input
@@ -61,7 +61,7 @@ body:
         - Only what you mined
         - Enemies
         - Chests and containers
-        - Exclusion list
+        - Exclusion list (Nie einsammeln)
         - The menu
         - Lost items
         - Crash or stutter
