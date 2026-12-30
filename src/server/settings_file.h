@@ -13,9 +13,9 @@ namespace LootServer
     enum class SettingsState
     {
         kUnread,   // not readable since the start (another program holds it)
-        kMissing,  // no file: everybody is off
+        kMissing,  // no file, and none can be created: the defaults count
         kValid,
-        kDamaged,  // the last valid rules stay; without any, everybody is off
+        kDamaged,  // the last valid rules stay; without any, everybody is off. The file is never replaced
     };
 
     class SettingsFile
@@ -26,7 +26,8 @@ namespace LootServer
         explicit SettingsFile(std::wstring path) : m_path(std::move(path)) {}
         ~SettingsFile();
 
-        // Once per second. Reads the file if its size or time changed. lines: for the log.
+        // Once per second. Reads the file if its size or time changed, creates it if there is none.
+        // lines: for the log.
         void Poll(std::uint32_t nowMs, std::vector<std::string>& lines);
 
         SettingsState State() const { return m_state; }
@@ -47,6 +48,7 @@ namespace LootServer
         SettingsState m_state = SettingsState::kUnread;
         std::unique_ptr<ServerRules> m_rules;
         std::vector<Retired> m_retired;
+        bool m_gone = false;                             // not there with the last look
         bool m_busyLogged = false;
         bool m_minedDropsLogged = false;
     };

@@ -5,19 +5,22 @@ Shroudtopia, look at the menu (**F9**) and the log.
 
 ## Messages in the menu
 
-The menu text is German. Next to each switch stands why it has no effect right now:
+The menu text is German. On a server or in someone else's world, one line at the top says *Hier bestimmt der Server, die Schalter
+gelten nur in deiner Welt* (here the server decides, the switches count only in your own world). The switches are drawn pale and can
+still be switched for your own world. This is no error; what is collected there is set on the server.
+
+Next to each switch stands why it has no effect right now:
 
 | Message | What it means | What to do |
 |---|---|---|
 | *Noch ohne Wirkung – wird gestartet* | the mod is still starting | wait a moment |
 | *Ohne Wirkung, bis das Spiel läuft* | nothing is simulated right now | enter a world |
 | *Ohne Wirkung – Spieler nicht erkannt* | your player is not recognised yet | normal for a moment after loading. If it stays, report it with the log |
-| *Hier ohne Wirkung – nur in deiner Welt* | you are on someone else's world or server | nothing; the server does the looting there |
 | *Wirkt erst nach Neustart des Spiels* | the mod was activated after a world was loaded | restart the game |
 | *AutolootCoop entfernen* | AutolootCoop or another mod patches the same game code | [remove it](#remove-autolootcoop) |
 | *Ausschlussliste beschädigt - Sammeln pausiert* | the exclusion list and its copy can't be read | make a new list in the menu, or repair the file |
 | *Fehler (siehe Log)*, *Nicht sicher – deaktiviert* | a check failed, usually after a game update | the `[Loot] disabled` line in the log says which one |
-| *Bitte Minimap Plus aktualisieren* | an old Minimap Plus 1.x has a loot menu of its own on F9 | update it to 2.0.0. Until then F8 opens this menu |
+| *Bitte Minimap Plus aktualisieren* | an old Minimap Plus 1.x has a loot menu of its own on F9 | update it to 2.0.0 or later. Until then F8 opens this menu |
 
 ## The menu does not open
 

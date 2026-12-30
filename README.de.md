@@ -24,9 +24,11 @@
 </p>
 
 > [!NOTE]
-> **So weit ist 2.0.0 getestet:** mehrere Stunden allein in einer eigenen Welt gespielt, mit ESL Loader. Das Ernten mit gehaltenem
-> E ist neu und im Spiel nur kurz ausprobiert. Das Paket für Shroudtopia ist nur ohne das Spiel geprüft, das Server-Paket lief
-> noch nie mit echten Spielern, und Linux, Wine, Proton und AMP sind nicht getestet. Sichere vorher deine Welt.
+> **So weit ist die Mod getestet:** 2.0.0 wurde mehrere Stunden allein in einer eigenen Welt gespielt, mit ESL Loader. Das Ernten mit
+> gehaltenem E ist im Spiel nur kurz ausprobiert, das Paket für Shroudtopia nur ohne das Spiel geprüft. Im Spiel ändert 2.1.0 nur, wie
+> das F9-Menü auf einem Server aussieht; das ist nur ohne das Spiel geprüft. Am 30.12.2026 liefen ESL Loader 0.12.0 und Loot Magnet
+> Server 2.1.0 auf einem echten Server in AMP (Linux mit Wine); laut Betreiber funktioniert es dort. Ein Server
+> mit vielen Spielern ist nicht getestet. Sichere vorher deine Welt.
 
 ---
 
@@ -74,8 +76,9 @@ Eine Änderung wirkt sofort, ohne Neustart, und wird gespeichert. Wie weit jeder
 **Mit anderen zusammen**
 
 - **Bist du der Gastgeber**, wirkt die Mod nur für dich, und die Mitspieler installieren nichts.
-- **Für deinen eigenen Dedicated Server** gibt es ein eigenes Paket (Versuch). Es sammelt nur für Spieler, die der Verwalter auf
-  deren Wunsch eingeschaltet hat. Zu Beginn ist das niemand ([Anleitung](docs/server.md)).
+- **Für deinen eigenen Dedicated Server** gibt es ein eigenes Paket (Versuch). In den Serverordner entpacken, Server starten, und es sammelt
+  für alle Spieler: Loses am Boden, wilde Pflanzen und Leichen von Gegnern. Truhen sind am Anfang aus, und einzelne Spieler können
+  eigene Einstellungen bekommen ([Anleitung](docs/server.md)).
 
 ## Installieren
 
@@ -89,16 +92,20 @@ Du brauchst **Windows 10 oder 11 (x64)**, **Enshrouded** von Steam, die aktuelle
    davon in einen Sicherungsordner verschieben. Die Datei `powrprof.dll` **nur**, wenn sie von AutolootCoop stammt (32.768 Bytes).
    Beide Mods ändern dieselben Stellen im Spiel. Solange AutolootCoop geladen ist, bleibt Loot Magnet aus.
 3. Installiere eines der Pakete:
-   - **ESL Loader:** `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` in das Fenster ziehen und auf „Installieren“ klicken. Nicht entpacken.
+   - **ESL Loader:** `Enshrouded-Loot-Magnet-v2.1.0-esl.zip` in das Fenster ziehen und auf „Installieren“ klicken. Nicht entpacken.
      Benutzt du ESL Loader zum ersten Mal, klicke vorher auf der Seite „Mods“ auf „ESL Loader einrichten“.
-   - **Shroudtopia:** `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` in den Spielordner entpacken (dort liegt `enshrouded.exe`).
+   - **Shroudtopia:** `Enshrouded-Loot-Magnet-v2.1.0-shroudtopia.zip` in den Spielordner entpacken (dort liegt `enshrouded.exe`).
 4. Starte das Spiel (in ESL Loader mit „Spielen“), geh in eine Welt und drücke **F9**.
+
+**Auf einem Dedicated Server:** [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader/releases) ab 0.12.0 für den Server
+einrichten, `Enshrouded-Loot-Magnet-Server-v2.1.0-esl.zip` in den Serverordner entpacken (dort liegt `enshrouded_server.exe`) und den
+Server starten. Zum Aktualisieren entpackst du die neuere Zip-Datei darüber; deine Einstellungen bleiben.
 
 In jeder Zip-Datei liegt eine Anleitung. Deine Einstellungen aus 1.0.0 bleiben; ESL Loader übernimmt sie von Shroudtopia.
 Lädt Shroudtopia noch die alte Version von Loot Magnet, schalte sie in ESL Loader auf der Seite „Andere Loader“ aus.
 
-Andere Mods sind nicht nötig. Benutzt du [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), nimm Version 2.0.0:
-1.x hat noch ein eigenes Loot-Menü auf F9.
+Andere Mods sind nicht nötig. Benutzt du [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), nimm Version 2.0.0
+oder neuer: 1.x hat noch ein eigenes Loot-Menü auf F9.
 
 **Entfernen:** in ESL Loader bei der Mod auf „…“ und dann auf „Entfernen …“. Bei Shroudtopia den Ordner `mods\loot_mod` bei
 beendetem Spiel löschen. Darin liegen auch deine Einstellungen und die Ausschlussliste.
@@ -120,8 +127,8 @@ kannst du also nicht mit WASD laufen. Statt F9 kannst du eine andere Taste wähl
 
 ## Gut zu wissen
 
-- **Die Mod wirkt dort, wo die Welt läuft:** in deiner eigenen Welt, allein oder als Gastgeber. In fremden Welten und auf fremden
-  Servern haben die Schalter keine Wirkung.
+- **Die Mod wirkt dort, wo die Welt läuft:** in deiner eigenen Welt, allein oder als Gastgeber. In der Welt eines
+  anderen und auf einem Server zählen die Schalter im Menü nicht: Dort bestimmt der Server, was gesammelt wird.
 - **In Abenteuern** entzieht das Spiel allen die nötigen Rechte. Dort sammelt die Mod keine Pflanzen, Leichen und Truhen.
 - **Leichen, Truhen und Pflanzen gibt es nur ganz.** Liegt etwas Ausgeschlossenes darin, bleibt alles liegen. Mit E kannst du sie immer
   leeren.
@@ -143,7 +150,7 @@ Die ganze Liste mit den feineren Regeln steht auf Englisch in [docs/limits.md](d
 | | |
 |---|---|
 | [Das Menü](docs/menu.md) | alle Tasten, die Ausschlussliste und ihre Datei |
-| [Server-Paket](docs/server.md) | installieren, Spieler einschalten, Grenzen |
+| [Server-Paket](docs/server.md) | installieren, Ausnahmen für Spieler, Grenzen |
 | [Einstellungen](docs/configuration.md) | jeder Wert mit Bereich und Datei (Englisch) |
 | [Grenzen](docs/limits.md), [Verträglichkeit](docs/compatibility.md) | feinere Regeln, Spielversionen, andere Mods (Englisch) |
 | [Hilfe bei Problemen](docs/troubleshooting.md) | Meldungen im Menü, das Protokoll (Englisch) |
@@ -175,7 +182,7 @@ Mehr auf Englisch in [docs/building.md](docs/building.md).
   Vulkan-Layer kommen von dort.
 - **Keen Games** für Enshrouded.
 
-Alle Hinweise: [docs/LICENSE-THIRD-PARTY.md](docs/LICENSE-THIRD-PARTY.md), auch in jeder Zip-Datei.
+Alle Hinweise: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), auch in jeder Zip-Datei.
 
 ## Lizenz
 

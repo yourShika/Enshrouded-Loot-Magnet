@@ -24,9 +24,11 @@
 </p>
 
 > [!NOTE]
-> **How far 2.0.0 is tested:** played for several hours alone in a world of its own, with ESL Loader. Harvesting with E held is
-> new, and in the game it was only tried briefly. The package for Shroudtopia was only checked without the game, the server
-> package never ran with real players, and Linux, Wine, Proton and AMP are not tested. Back up your world first.
+> **How far it is tested:** 2.0.0 was played for several hours alone in a world of its own, with ESL Loader. Harvesting with E held
+> was only tried briefly in the game, and the package for Shroudtopia was only checked without the game. For the game, 2.1.0 changes only
+> how the F9 menu looks on a server, and that was only checked without the game. On 30 December 2026, ESL Loader 0.12.0 and Loot Magnet
+> Server 2.1.0 ran on a real server in AMP (Linux with Wine); its owner reports that it works there. A server with many
+> players is not tested. Back up your world first.
 
 ---
 
@@ -74,8 +76,9 @@ A change takes effect at once, without a restart, and is saved. The reach of eac
 **With others**
 
 - **When you host**, it acts only for you, and the other players install nothing.
-- **For your own dedicated server** there is a separate package (experimental). It collects only for players that the admin has
-  enabled at their request. Nobody is enabled at first ([how](docs/server.md), in German).
+- **For your own dedicated server** there is a separate package (experimental). Extract it into the server folder, start the server,
+  and it collects for all players: ground items, wild plants and enemy corpses. Chests are off at first, and single players can have
+  settings of their own ([how](docs/server.md), in German).
 
 ## Install
 
@@ -88,16 +91,20 @@ You need **Windows 10 or 11 (x64)**, **Enshrouded** from Steam, the current **Mi
 2. Remove AutolootCoop, if you used it: [which files](docs/troubleshooting.md#remove-autolootcoop). Both mods patch the same game
    code. While AutolootCoop is loaded, Loot Magnet stays off.
 3. Install one package:
-   - **ESL Loader:** drag `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` into its window and press *Installieren* (install). Don't
+   - **ESL Loader:** drag `Enshrouded-Loot-Magnet-v2.1.0-esl.zip` into its window and press *Installieren* (install). Don't
      extract it. If you use ESL Loader for the first time, press *ESL Loader einrichten* (set up) on the page *Mods* before that.
-   - **Shroudtopia:** extract `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` into the Enshrouded folder (the one with
+   - **Shroudtopia:** extract `Enshrouded-Loot-Magnet-v2.1.0-shroudtopia.zip` into the Enshrouded folder (the one with
      `enshrouded.exe`).
 4. Start the game (in ESL Loader with *Spielen*), enter a world and press **F9**.
+
+**On a dedicated server:** set up [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader/releases) 0.12.0 or later for the server,
+extract `Enshrouded-Loot-Magnet-Server-v2.1.0-esl.zip` into the server folder (the one with `enshrouded_server.exe`) and start the
+server. To update, extract the newer zip over it; your settings stay.
 
 Each zip has a German guide (`ANLEITUNG`). Your settings of 1.0.0 are kept; ESL Loader copies them over from Shroudtopia. If
 Shroudtopia still loads the old Loot Magnet, switch it off on the page *Andere Loader* (other loaders) of ESL Loader.
 No other mod is needed. If you use [Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus), take
-version 2.0.0: 1.x still has a loot menu of its own on F9.
+version 2.0.0 or later: 1.x still has a loot menu of its own on F9.
 
 **Uninstall:** in ESL Loader, press *…* next to the mod and then *Entfernen …* (remove). With Shroudtopia, delete
 `mods\loot_mod` while the game is closed. Your settings and the exclusion list are in that folder too.
@@ -119,8 +126,8 @@ messages: [docs/menu.md](docs/menu.md), in German.
 
 ## Good to know
 
-- **It works where the world runs:** in your own world, alone or as host. On someone else's world or server the switches have
-  no effect.
+- **It works where the world runs:** in your own world, alone or as host. In someone else's world
+  and on a server the switches in the menu do not count: there the server decides what is collected.
 - **In adventures** the game takes the needed rights from everybody, so no plants, corpses or chests are looted there.
 - **Corpses, chests and plants are taken as a whole.** If one item in them is on your list, everything stays in them.
 - **The mod can't see who mined an item.** If another player is within 15 m, mined drops are left.
@@ -146,6 +153,9 @@ The complete list, with the finer rules: [docs/limits.md](docs/limits.md).
 | [The menu](docs/menu.md), [the server package](docs/server.md) | in German |
 | [Changelog](CHANGELOG.md) | what changed in each version |
 
+Something does not work? Try [Troubleshooting](docs/troubleshooting.md), then
+[open an issue](https://github.com/yourShika/Enshrouded-Loot-Magnet/issues/new/choose).
+
 [docs/](docs/README.md) has the rest.
 
 ## Build
@@ -170,7 +180,7 @@ More in [docs/building.md](docs/building.md).
   Vulkan layer come from there.
 - **Keen Games** for Enshrouded.
 
-All notices: [docs/LICENSE-THIRD-PARTY.md](docs/LICENSE-THIRD-PARTY.md), also in every zip.
+All notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), also in every zip.
 
 ## License
 

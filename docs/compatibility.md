@@ -2,13 +2,13 @@
 
 ## Enshrouded builds
 
-| Build | Status of 2.0.0 |
+| Build | Status of 2.1.0 |
 |---|---|
 | 27410447 | Offline: every site and helper is found (`plan_check` 8/8 and 13/13) |
 | 27234833, 27093864, 27063612, 27054636 | The same offline checks pass. 1.0.0 was used on 27234833 |
 | 26430625 and older | Nothing resolves; the mod changes nothing |
 
-How far 2.0.0 was tried in the running game is in the note at the top of the [README](../README.md).
+How far it was tried in the running game is in the note at the top of the [README](../README.md).
 
 The server package is made for the dedicated server build 27410843. What was checked there is in
 [server.md](server.md#was-geprüft-ist), in German.
@@ -32,7 +32,7 @@ passes has still not been tested.
 | [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (called Enshrouded Modloader before) | package with `-esl` in its name, dragged into the window of ESL Loader |
 | [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 | package with `-shroudtopia` in its name, extracted into the game folder |
 
-Never use both loaders for this mod at the same time. The server package needs ESL Loader.
+Never use both loaders for this mod at the same time. The server package needs ESL Loader 0.12.0 or later.
 
 If Shroudtopia still loads its copy, ESL Loader leaves its own out. Switch the old one off on the page *Andere Loader* (other
 loaders) of ESL Loader. That step was checked with copies of the real files, not in the game yet.
@@ -42,7 +42,7 @@ loaders) of ESL Loader. That step was checked with copies of the real files, not
 - **AutolootCoop** has to go: both mods patch the same game code. While it is loaded, Loot Magnet stays off.
   [Which files to remove](troubleshooting.md#remove-autolootcoop).
 - **[Enshrouded Minimap Plus](https://github.com/yourShika/Enshrouded-Minimap-Plus)** is optional since 2.0.0. If you use it, take its
-  version 2.0.0: 1.x still has a loot menu of its own on F9. Version 1.0.0 of Loot Magnet still needs Minimap Plus 1.0.0.
+  version 2.0.0 or later: 1.x still has a loot menu of its own on F9. Version 1.0.0 of Loot Magnet still needs Minimap Plus 1.0.0.
 
 ## Going back to 1.0.0
 

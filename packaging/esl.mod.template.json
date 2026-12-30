@@ -33,7 +33,7 @@
     {
       "id": "minimap_mod",
       "version": "<2.0.0",
-      "reason": "Minimap Plus 1.x hat noch ein eigenes F9-Menü. Bitte auf 2.0.0 aktualisieren."
+      "reason": "Minimap Plus 1.x hat noch ein eigenes F9-Menü. Bitte auf 2.0.0 oder neuer aktualisieren."
     }
   ],
   "groups": [

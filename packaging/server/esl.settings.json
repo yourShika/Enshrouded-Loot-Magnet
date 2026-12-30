@@ -9,9 +9,9 @@
         "de": "Automatisches Sammeln auf diesem Server"
       },
       "help": {
-        "de": "Gilt nur für Spieler, die du unter „Für wen?“ einschaltest."
+        "de": "Gilt für alle Spieler. Ausnahmen stellst du unter „Für wen?“ ein."
       },
-      "default": false,
+      "default": true,
       "live": true
     },
     {

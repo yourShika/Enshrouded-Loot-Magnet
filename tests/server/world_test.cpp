@@ -525,11 +525,11 @@ namespace
             R"(,"categories":["ground_pickables","enemy_corpses","world_chests"],"label":"Geheimname","consent":{"confirmed_by_player":true,"at":"2026-12-24T12:00:00Z"})" +
             (more.empty() ? "" : "," + more) + "}";
     }
-    void Rules(const std::string& players, bool enabled = true, int perTick = 4)
+    void Rules(const std::string& players, bool enabled = true, int perTick = 4, const std::string& everyone = "")
     {
         const std::string text = std::string(R"({"schema":1,"revision":1,"observe_only":false,"enabled":)") + (enabled ? "true" : "false") +
             R"(,"limits":{"categories":["ground_pickables","enemy_corpses","world_chests"],"max_radius_m":8.0,"events_per_player_pass":2,"events_per_tick":)" +
-            std::to_string(perTick) + R"(},"players":{)" + players + "}}";
+            std::to_string(perTick) + "}," + (everyone.empty() ? "" : "\"everyone\":" + everyone + ",") + R"("players":{)" + players + "}}";
         ParseReport report;
         g_rulesKept.push_back(std::make_unique<ServerRules>());
         CHECK(ParseSettings(text, *g_rulesKept.back(), report), "settings: %s", report.error.c_str());
@@ -876,6 +876,32 @@ namespace
         TakeHookLog();
     }
 
+    // The defaults: for everybody but one player who is off and one whose entry has a mistake. No chests.
+    void TestEveryone()
+    {
+        const char* const defaults = R"({"enabled":true,"categories":["ground_pickables","enemy_corpses"]})";
+        Rules(Entry(0xB003, "", false) + "," + Entry(0xB005, R"("radius_m":5)"), true, 4, defaults);
+        NewWorld();
+        for (std::uint32_t i = 0; i < 16; ++i)
+        {
+            const Player& player = Join(4 * (i + 1), 0xB000 + i, 50.0 * i);
+            Add(kBody, 100 + i, player, 2.0);
+            Add(kLoose, 200 + i, player, 5.0, 601);
+            Add(kCrate, 300 + i, player, 1.5);
+        }
+        Play(400);
+        for (std::uint32_t i = 0; i < 16; ++i)
+        {
+            const Player& player = *g.players[i];
+            const int expected = i != 3 && i != 5 ? 1 : 0;
+            CHECK(player.accepts == expected && player.loots == expected && player.pickups == expected, "player %u: %d/%d/%d", i, player.accepts, player.loots, player.pickups);
+        }
+        SetInfo(16, 0xC000, 2); // player 3 left, somebody new got the slot
+        Play(200);
+        CHECK(g.players[3]->loots == 1 && g.players[3]->pickups == 1, "a new player counts at once, without a restart");
+        TakeHookLog();
+    }
+
     // Another role than the server's changes nothing and is counted.
     void TestRoles()
     {
@@ -903,6 +929,7 @@ int main()
     TestTwoAtOneBody();
     TestSwitches();
     TestSlots();
+    TestEveryone();
     TestRoles();
     CHECK(g_entryFaults.load() == 0 && g_looseFaults.load() == 0 && g_passFaults.load() == 0 && g_overlapSeen.load() == 0 && PolicyFaults() == 0, "no fault");
     CHECK(g_log.size() > 20, "the lines of the hooks were looked through (%zu)", g_log.size());

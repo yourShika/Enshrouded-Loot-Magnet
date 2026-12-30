@@ -366,7 +366,7 @@ namespace
 
         // Only hard failures lock a row. Every other reason is a hint and the choice is saved.
         const struct { LONG reason; std::uint16_t label; bool locked; } reasons[] = {
-            { EmbervaleLoot::kReasonClient, MenuLabels::kStateClient, false }, { EmbervaleLoot::kReasonSiteFailed, MenuLabels::kStateError, true },
+            { EmbervaleLoot::kReasonClient, MenuLabels::kNoLabel, false }, { EmbervaleLoot::kReasonSiteFailed, MenuLabels::kStateError, true },
             { EmbervaleLoot::kReasonConflict, MenuLabels::kStateConflict, true }, { EmbervaleLoot::kReasonStarting, MenuLabels::kStateStarting, false },
             { EmbervaleLoot::kReasonUnsafe, MenuLabels::kStateUnsafe, true }, { EmbervaleLoot::kReasonNoLocalPlayer, MenuLabels::kStateNoPlayer, false },
             { EmbervaleLoot::kReasonWaiting, MenuLabels::kStateWaiting, false }, { EmbervaleLoot::kReasonRestart, MenuLabels::kStateRestart, false },
@@ -385,7 +385,7 @@ namespace
             for (int r = 0; r < 4; ++r)
             {
                 const LootMenu::RowView row = m.Row(r, now);
-                all &= row.locked == rr.locked && row.reasonLabel == rr.label && row.on == (((s.enabledMask >> r) & 1) != 0);
+                all &= row.locked == rr.locked && row.reasonLabel == rr.label && row.elsewhere == (rr.reason == EmbervaleLoot::kReasonClient) && row.on == (((s.enabledMask >> r) & 1) != 0);
             }
             Check(all, name + ": its German text, the saved state, locked only for hard failures (every row)");
             const LONG mask = s.enabledMask;
@@ -839,6 +839,54 @@ namespace
         labels->version = 7;
         vp.labels = labels.get();
         CheckFrame(core, vp, "switches", 1 + 1 + 2 + 4 * 3 + 4);    // title, mode, tabs, rows, footer
+        // On a server the switches do not count, but nothing is wrong: no warning colour, unlike the other hints.
+        state.reasons = 0;
+        state.availableMask = 0xF;
+        const auto textColors = [&] {
+            std::vector<std::vector<float>> colors;
+            core.ReadState(state, now);
+            BuildFrame(core, vp, frame);
+            for (std::uint32_t i = 0; i < frame.count; ++i)
+                if (frame.sprites[i].text)
+                    colors.emplace_back(frame.sprites[i].color, frame.sprites[i].color + 3);
+            std::sort(colors.begin(), colors.end());
+            colors.erase(std::unique(colors.begin(), colors.end()), colors.end());
+            return colors;
+        };
+        const auto plain = textColors();
+        const std::uint32_t plainTexts = frame.textSprites;
+        const auto pills = [&] {                          // how strongly the four switches are drawn
+            std::vector<float> alphas;
+            for (std::uint32_t i = 0; i < frame.count; ++i)
+                if (frame.sprites[i].mode == kModePill)
+                    alphas.push_back(frame.sprites[i].color[3]);
+            return alphas;
+        };
+        Check(pills() == std::vector<float>(4, 1.0f), "in the own world: four full switches");
+        state.mode = EmbervaleLoot::kModeClient;
+        state.reasons = EmbervaleLoot::kReasonClient * 0x1111;
+        Check(textColors() == plain, "on a server: the colours of a normal menu");
+        CheckFrame(core, vp, "on a server", 20);
+        Check(pills() == std::vector<float>(4, 0.45f) && frame.textSprites == plainTexts, "on a server: pale switches, every row keeps its texts");
+        const auto strips = [&](std::uint16_t id) {       // how often a label is drawn, and in which red
+            const MenuLabels::LabelRect& r = labels->rects[id];
+            std::vector<float> reds;
+            for (std::uint32_t i = 0; i < frame.count; ++i)
+                if (frame.sprites[i].text && frame.sprites[i].uv[0] == r.x / static_cast<float>(labels->atlasWidth) &&
+                    frame.sprites[i].uv[1] == r.y / static_cast<float>(labels->atlasHeight))
+                    reds.push_back(frame.sprites[i].color[0]);
+            return reds;
+        };
+        const std::vector<float> ink = strips(MenuLabels::kTitle);
+        Check(ink.size() == 1 && strips(MenuLabels::kModeClient) == ink, "on a server: the line at the top, once, as dark as the title");
+        MenuCore old;                                     // together with an old Minimap Plus
+        old.SetUpdateNotice();
+        old.ReadState(state, now);
+        old.Open(now);
+        BuildFrame(old, vp, frame);
+        Check(strips(MenuLabels::kModeClient) == ink && strips(MenuLabels::kNoticeUpdateMinimap).empty(), "on a server: the line goes before the update notice");
+        state.reasons = EmbervaleLoot::kReasonWaiting * 0x1111;
+        Check(textColors().size() == plain.size() + 1, "any other hint: the warning colour");
         core.SetUpdateNotice();
         CheckFrame(core, vp, "with the update notice", 20);
         core.SetInputKind(InputKind::Fallback);
@@ -954,7 +1002,7 @@ namespace
             const float stateLeft = 560.0f - 20.0f - 44.0f - 10.0f - width(kStateIncluded);
             bool fits = 22.0f + width(kTitle) + 16.0f <= 560.0f - 22.0f - width(kTabExclusions) - 16.0f - width(kTabSwitches);
             float widest = 0.0f;
-            for (std::uint16_t id : { kStateStarting, kStateConflict, kStateClient, kStateNoPlayer, kStateWaiting, kStateRestart, kStateUnsafe, kStateError,
+            for (std::uint16_t id : { kStateStarting, kStateConflict, kStateNoPlayer, kStateWaiting, kStateRestart, kStateUnsafe, kStateError,
                      kStateListPaused, kRowSub0, kRowSub1, kRowSub2, kRowSub3 })
             {
                 widest = (std::max)(widest, width(id));

@@ -31,8 +31,9 @@ Zu Beginn sind an: "Nur selbst Abgebautes" und "Gegner automatisch plündern".
 Reichweiten und mehr stehen in ESL Loader bei der Mod unter "Einstellungen".
 
 Gut zu wissen
-- Diese Version wurde mehrere Stunden allein gespielt. Das Ernten mit gehaltenem E
-  ist im Spiel nur kurz ausprobiert. Sichere vorher Welt und Charakter.
+- Version 2.0.0 wurde mehrere Stunden allein gespielt, das Ernten mit gehaltenem E
+  nur kurz ausprobiert. 2.1.0 ändert im Spiel nur, wie das F9-Menü auf einem Server
+  aussieht; das ist nur ohne das Spiel geprüft. Sichere vorher Welt und Charakter.
 - Liegt in einer Leiche, Truhe oder Pflanze etwas Ausgeschlossenes, bleibt sie ganz
   liegen. Mit E kannst du sie immer leeren.
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an.

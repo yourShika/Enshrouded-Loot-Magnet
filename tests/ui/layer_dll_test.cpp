@@ -62,7 +62,7 @@ int wmain(int argc, wchar_t** argv)
     VS_FIXEDFILEINFO* fixed = nullptr;
     UINT size = 0;
     Check(!version.empty() && GetFileVersionInfoW(dll.c_str(), 0, static_cast<DWORD>(version.size()), version.data()) &&
-        VerQueryValueW(version.data(), L"\\", reinterpret_cast<void**>(&fixed), &size) && fixed->dwFileVersionMS == 0x00020000, "version resource 2.0");
+        VerQueryValueW(version.data(), L"\\", reinterpret_cast<void**>(&fixed), &size) && fixed->dwFileVersionMS == 0x00020001, "version resource 2.1");
 
     const HMODULE module = LoadLibraryW(dll.c_str());
     const auto negotiate = module != nullptr ? reinterpret_cast<std::int32_t (*)(Negotiate*)>(GetProcAddress(module, "vkNegotiateLoaderLayerInterfaceVersion")) : nullptr;

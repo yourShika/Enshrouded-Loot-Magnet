@@ -76,6 +76,7 @@ namespace LootMenu
     struct RowView
     {
         bool locked = true;                           // hard failure: drawn at 45 %, toggles refused (flash)
+        bool elsewhere = false;                       // on a server: the switch counts in the player's own world, pill at 45 %
         bool on = false;                              // displayed state (pending press included)
         bool pending = false;                         // press sent, not acknowledged yet
         bool flash = false;                           // refused toggle in the last 300 ms

@@ -13,7 +13,7 @@ Du brauchst
 - Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
 - Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version. Meist schon
   vorhanden.
-Enshrouded Minimap Plus ist nicht mehr nötig. Benutzt du sie, nimm Version 2.0.0:
+Enshrouded Minimap Plus ist nicht mehr nötig. Benutzt du sie, nimm Version 2.0.0 oder neuer:
 Die Version 1.x hat noch ein eigenes F9-Menü.
 
 Installieren
@@ -39,9 +39,9 @@ Im Ordner mods\loot_mod: loot_settings.json (Schalter, Reichweiten), loot_menu.j
 nach etwa einer Sekunde.
 
 Gut zu wissen
-- Diese Version wurde mehrere Stunden allein mit ESL Loader gespielt. Dieses Paket
-  für Shroudtopia ist nur ohne das Spiel geprüft. Sichere vorher Welt und
-  Charakter.
+- Version 2.0.0 wurde mehrere Stunden allein mit ESL Loader gespielt. 2.1.0 ändert im
+  Spiel nur, wie das F9-Menü auf einem Server aussieht; das ist nur ohne das Spiel
+  geprüft, ebenso dieses Paket für Shroudtopia. Sichere vorher Welt und Charakter.
 - Liegt in einer Leiche, Truhe oder Pflanze etwas Ausgeschlossenes, bleibt sie ganz
   liegen. Mit E kannst du sie immer leeren.
 - Was beim Ausschließen schon zu dir fliegt, kommt noch an.

@@ -85,7 +85,7 @@ function-start check. If any check fails, that feature switches itself off (sect
 | `src/loot/loot_settings.h/.cpp` | loot mod | Reads and writes `loot_settings.json`, clamps values, hot-reloads. |
 | `assets/loot_mod/mod.json` | loot mod | Shroudtopia metadata. Default block `{"active": true}` only. |
 | `tests/loot_core_test.cpp` (+ `.vcxproj` or a `cl` line in `tests/README.md`) | loot mod | Offline tests (2.7). |
-| `docs/LICENSE-THIRD-PARTY.md` | loot mod | Both MIT notices (AutolootCoop by TakeyaSaito; Auto Loot Plus by cw), copied verbatim from `AutolootCoop-LICENSE.txt`. We reuse AutolootCoop's technique and its corpse/creature/plant GUID tables. |
+| `THIRD-PARTY-NOTICES.md` | loot mod | Both MIT notices (AutolootCoop by TakeyaSaito; Auto Loot Plus by cw), copied verbatim from `AutolootCoop-LICENSE.txt`. We reuse AutolootCoop's technique and its corpse/creature/plant GUID tables. |
 | `src/rework/game_input.h/.cpp` | Minimap Plus (menu) | Window-procedure subclass, key edges, swallow policy, fallback polling. |
 | `src/rework/loot_menu.h/.cpp` | Minimap Plus (menu) | Menu state machine, shared-memory client, `BuildMenuFrame`. |
 | `src/rework/menu_labels.h/.cpp` | Minimap Plus (menu) | GDI label-strip baker, run on the loader thread. |
@@ -1351,8 +1351,9 @@ German text, written in source as `\u` escapes: `ä`=`\u00E4`, `ö`=`\u00F6`,
 - Mode line, from `mode`:
   - "Solo"
   - "Host – gilt nur für dich" ("applies only to you")
-  - "Online-Server – die Schalter wirken nur in deiner Welt" ("online server – the
-    switches only work in your own world")
+  - "Hier bestimmt der Server, die Schalter gelten nur in deiner Welt" ("here the server
+    decides, the switches count only in your own world"), in the normal text colour; in
+    2.0.0 "Online-Server – die Schalter wirken nur in deiner Welt", in muted ink
   - "…" when unknown
 
 | Row | Label | Subtitle |
@@ -1364,7 +1365,8 @@ German text, written in source as `\u` escapes: `ä`=`\u00E4`, `ö`=`\u00F6`,
 
 **State per row** (9.9). Only a missing loot mod and the hard failures **lock** a row.
 Every other reason is a **hint**. It replaces the subtitle; the row keeps its normal
-look, shows the saved state and can be switched.
+look, shows the saved state and can be switched. Reason 1 is the exception: the mode line
+says it once, the row keeps its subtitle and only the switch is drawn pale.
 
 | Condition | Text | Row |
 |---|---|---|
@@ -1374,7 +1376,7 @@ look, shows the saved state and can be switched.
 | reason 2 (failed check or fault) | "Fehler (siehe Log)" | locked |
 | reason 4 (starting) | "Noch ohne Wirkung – wird gestartet" | hint |
 | reason 8 (not armed, and a world was already loaded: needs a game restart) | "Wirkt erst nach Neustart des Spiels" | hint |
-| reason 1 (remote server) | "Hier ohne Wirkung – nur in deiner Welt" | hint |
+| reason 1 (remote server) | none, the mode line says it once (2.0.0 had a hint on every row) | subtitle kept, pill at 45 %, state text in muted ink; can be switched |
 | reason 6 (not identified) | "Ohne Wirkung – Spieler nicht erkannt" | hint |
 | reason 7 (no server-world call for 2 s: pause, menu, loading; or no world yet) | "Ohne Wirkung, bis das Spiel läuft" | hint; the row stays available |
 | otherwise | subtitle | normal |
@@ -2128,7 +2130,7 @@ Menu (Minimap Plus):
 
 - `install.ps1`:
   - `-InstallLoot` copies `loot_mod.dll`, `assets\loot_mod\mod.json` and
-    `docs\LICENSE-THIRD-PARTY.md` to `mods\loot_mod`, backing up an existing folder
+    `THIRD-PARTY-NOTICES.md` to `mods\loot_mod`, backing up an existing folder
     first.
   - `-RemoveAutolootCoop` moves AutolootCoop's files to
     `Enshrouded-mod-backup\autolootcoop-1.6.0-<stamp>\`. It refuses if `powrprof.dll`

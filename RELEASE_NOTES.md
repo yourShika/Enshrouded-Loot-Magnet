@@ -1,69 +1,68 @@
-# Enshrouded Loot Magnet v2.0.0
+# Enshrouded Loot Magnet v2.1.0
 
-The loot mod now stands alone, has an exclusion list and empties corpses without the old wait. It runs
-with [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also with the
-ESL Loader.
+On your own server, the mod now collects for all players without any set-up. Extract two zips into the server folder, start the server,
+done: no player keys, no settings file, no profile.
 
-**How far it is tested:** all offline tests pass, and it was played for several hours alone in a world of its own, with
-ESL Loader. Harvesting with E held was only tried briefly in the game. Not tried in the game: the package for
-Shroudtopia, and the package for servers with real players. Linux, Wine, Proton and AMP are not tested. Back up your
-world first.
+**Deutsch:** Anleitung und Bilder auf der [deutschen Seite](https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/README.de.md).
 
-**New license:** from 2.0.0 on, free for non-commercial use only. Selling it or any other commercial use needs the prior
-written permission of yourShika, see `LICENSE`. Version 1.0.0 stays under the MIT License.
+**How far it is tested:** all offline tests pass, also with simulated players and against a copy of the server program (build 27410843).
+Also checked on 30 December 2026, on a copy of the server program under Windows without players: start on a clean server, update from
+ESL Loader 0.11.0 with old settings kept, the loader's lines in the console output and a clean stop. On 30 December 2026, ESL Loader 0.12.0 and
+Loot Magnet Server 2.1.0 ran on a real server in AMP (Linux with Wine); its owner reports that it works there. A server with
+many players is not tested. Back up the world of your server first.
 
-## What is new
+**If you only play with the mod on your PC:** nothing changes but how the F9 menu looks on a server.
 
-- **No minimap needed.** The mod draws its own menu (F9) and recognises your player itself. If you use
-  Enshrouded Minimap Plus, take 2.0.0 as well: 1.x still has a loot menu of its own.
-- **Exclusion list.** What is on it is not collected any more, neither from the ground nor out of corpses,
-  chests and plants, and not by the game's own automatic pickup. Pressing E always works.
-- **Corpses at once.** A corpse that is ready when you reach it is opened in the third game tick (before:
-  after 1 second). The nearest one goes first, and one that is not ready no longer holds up the others.
-  In the offline simulation, 30 corpses at once took 0.9 s instead of 4.2 s.
-- **Harvesting with E held.** With the first switch on, hold E and the ripe crops around you are harvested, such
-  as berry bushes and mushrooms. Growing ones stay. AutolootCoop could do this, 1.0.0 could not.
-- **No half stacks.** A loose stack that does not fit completely stays on the ground, also with a menu open
-  or every switch off. Before, the rest of it could be lost. Holding E still takes what fits.
-- **Loose items on shelves** (`shelf_rays`, off, trial): more tries to see an item behind an edge.
-- **Reasons in the log.** One line per corpse and chest with all times, and one line per loose item
-  that was left, with the reason.
-- **Better with friends.** Mined drops are left when another player is within 15 m.
-- **Holding E** adds the game's own pickup within 3.5 m, excluded items too. The mod keeps collecting within
-  your radius.
-- **Package for dedicated servers** (experimental): collects only for players that the admin has enabled at
-  their request.
+## Server package
 
-## Changed settings
+- **For everybody from the start:** ground items, wild plants and enemy corpses. The players install nothing.
+- **Chests are off at first,** because there is one of each for all players. You can add them.
+- **Exceptions for single players:** switch a player off, or give this player other items or another reach. An own entry wins completely
+  over the settings for all.
+- **The mod creates `loot_server_settings.json` itself** if it is missing, and never writes over an existing one. Changes still count after
+  about two seconds, without a restart.
+- **The zip is ready to extract:** everything is below `esl/mods/loot_mod_server/`. It never contains settings, so extracting a newer zip
+  over it is the whole update.
+- The status says for whom the mod collects. ESL Loader 0.12.0 also writes it to the console of the server.
 
-`corpse_delay_s` is only used by 1.0.0. The new `extra_corpse_delay_s` (default 0) counts only for enemies
-that die in front of you; a wait above 1 second is taken over once. All other settings stay. New:
-`filter_game_pickup`, `protect_partial_stacks`, `shelf_rays`, `fast_second_phase`.
+### Install on a server
+
+1. Stop the server and back up its world. Set up [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader/releases) 0.12.0 or later
+   for the server. Its guide has the step for AMP, Linux and Wine.
+2. Extract `Enshrouded-Loot-Magnet-Server-v2.1.0-esl.zip` into the server folder, where `enshrouded_server.exe` is.
+3. Start the server. The console says "Sammelt für alle Spieler."
+
+### Coming from the server package 2.0.0
+
+Your `loot_server_settings.json` stays and keeps its meaning: only the players listed there. One exception: an entry with
+`"enabled": true` that was off in 2.0.0 only because `consent` was missing or the key had capital letters is on now. In the file that came
+with ESL Loader 0.11.0 everything is off. To collect for everybody, delete the file, or set `"enabled": true` at the top
+and add the part `everyone` ([how](https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/server.md#aktualisieren), in German).
+
+**Changed:** a missing file now means "for everybody". Before, it meant "for nobody". To collect for nobody, set `"enabled": false`.
+
+## Menu (F9)
+
+On a server, every row said in red that the switch had no effect. That looked like an error. Now one line at the top says it once, in the
+normal colour: *Hier bestimmt der Server, die Schalter gelten nur in deiner Welt* (here the server decides, the switches count only in
+your own world). The rows keep their normal descriptions and the switches are drawn pale; you can still switch them for your own world.
+This change of the menu was only checked without the game.
 
 ## Files
 
 | File | For |
 |---|---|
-| `Enshrouded-Loot-Magnet-v2.0.0-shroudtopia.zip` | extract into the game folder |
-| `Enshrouded-Loot-Magnet-v2.0.0-esl.zip` | drag it into the window of ESL Loader (0.11.0 or newer) |
-| `Enshrouded-Loot-Magnet-Server-v2.0.0-esl.zip` | the same for a dedicated server |
+| `Enshrouded-Loot-Magnet-Server-v2.1.0-esl.zip` | a dedicated server: extract it into the server folder, or drag it into the window of ESL Loader (0.12.0 or newer) |
+| `Enshrouded-Loot-Magnet-v2.1.0-esl.zip` | your PC: drag it into the window of ESL Loader (0.11.0 or newer) |
+| `Enshrouded-Loot-Magnet-v2.1.0-shroudtopia.zip` | your PC with Shroudtopia 0.1.1: extract it into the game folder |
 
-Each zip has a German guide. The SHA-256 is in the `.sha256.txt` file next to it. Remove AutolootCoop first.
+Each zip has a German guide. The SHA-256 is in the `.sha256.txt` file next to it.
 
-## Going back to 1.0.0
+## Known limits of the server package
 
-1.0.0 reads the same `loot_settings.json` and drops the new keys when it saves. It knows no exclusion list
-and needs Enshrouded Minimap Plus 1.0.0 again.
+- Loose items and plants only come to players who have the game's own automatic pickup on.
+- What a player mined is not collected, because the server can't tell whose it is.
+- Guests and visitors get no corpses, chests and plants.
+- After a game update, the mod switches itself off if it no longer fits.
 
-## Known limits
-
-- Corpses, chests and plants are taken as a whole: one excluded item in it, and everything stays.
-- While the list has entries, a corpse or chest is also left when the mod can't prove what is in it.
-- An item that is already flying to you when you exclude it still arrives. Until the mod has recognised your
-  player after loading, the game's own pickup is not filtered.
-- On someone else's server the mod has no effect. In adventures the game takes the needed rights away, so no
-  plants, corpses or chests are looted.
-- Row 2 can't see who mined an item.
-- Patches are written at game start; activating the mod after a world was loaded needs a game restart.
-- After a game update, rows whose checks fail switch themselves off. Back up your world and test row by row.
-- The menu text is German only.
+Free for non-commercial use only, see `LICENSE`. Unofficial fan project, not affiliated with Keen Games.

@@ -8,7 +8,7 @@
   ],
   "license": "LicenseRef-NonCommercial",
   "description": {
-    "de": "Sammelt auf dem Server für die Spieler, die du auswählst. Sie müssen nichts installieren."
+    "de": "Sammelt auf dem Server für alle Spieler, mit Ausnahmen, wenn du willst. Sie müssen nichts installieren."
   },
   "stability": "experimental",
   "sides": [

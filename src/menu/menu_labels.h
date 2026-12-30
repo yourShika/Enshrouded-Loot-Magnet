@@ -26,7 +26,7 @@ namespace MenuLabels
         kRowLabel0, kRowLabel1, kRowLabel2, kRowLabel3,
         kRowSub0, kRowSub1, kRowSub2, kRowSub3,
         kStateOn, kStateOff, kStateIncluded,
-        kStateStarting, kStateConflict, kStateClient, kStateNoPlayer, kStateWaiting, kStateRestart,
+        kStateStarting, kStateConflict, kStateNoPlayer, kStateWaiting, kStateRestart,
         kStateUnsafe, kStateError, kStateListPaused,
         kFooterClose,                                // "<key> Schliessen" with the configured open key
         kFooterSelect, kFooterToggle,                // subclass input (arrows drawn as chevrons before kFooterSelect)

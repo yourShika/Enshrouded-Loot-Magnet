@@ -1,6 +1,6 @@
 // loot_server.dll: the server part of Enshrouded Loot Magnet (CONTRACTS.md 8, 11). It runs the same
-// engine as the client, with the rules of loot_server_settings.json instead of a menu, and only for
-// players who asked for it. Everything here runs on the loader's host thread; the hooks run on game
+// engine as the client, with the rules of loot_server_settings.json instead of a menu: for everybody,
+// or for single players. Everything here runs on the loader's host thread; the hooks run on game
 // threads and use only ServerPolicy.
 
 #include "sdk/esl_sdk.h"
@@ -12,6 +12,7 @@
 #include "server/settings_file.h"
 #include "server/server_policy.h"
 
+#include <algorithm>
 #include <exception>
 #include <memory>
 
@@ -111,7 +112,7 @@ namespace
     // Without a valid file nobody knows whether the administrator wants to observe only.
     bool MayArm(const ServerMod& mod)
     {
-        return !ObserveOnly(mod) && (mod.settings->State() == SettingsState::kMissing || mod.settings->Rules() != nullptr);
+        return mod.settings->Rules() != nullptr && !ObserveOnly(mod);
     }
 
     // Everything or nothing: a server build that fits only in part is an unknown one, so there may be no
@@ -167,7 +168,21 @@ namespace
         }
     }
 
-    // What the administrator reads in the launcher.
+    bool Collects(const PlayerRules& rules) { return rules.on && rules.rows != 0; }
+
+    std::string ForWhom(const ServerRules& rules)
+    {
+        if (!Collects(rules.everyone))
+        {
+            const auto on = std::count_if(rules.players.begin(), rules.players.end(), Collects);
+            return "Sammelt für " + std::to_string(on) + (on == 1 ? " eingetragenen Spieler." : " eingetragene Spieler.");
+        }
+        const std::size_t own = rules.players.size();
+        return own == 0 ? "Sammelt für alle Spieler."
+                        : "Sammelt für alle Spieler, " + std::to_string(own) + (own == 1 ? " hat" : " haben") + " eigene Einstellungen.";
+    }
+
+    // What the administrator reads in the launcher and in the console.
     void Report(ServerMod& mod)
     {
         const LootEngine::Status& engine = mod.engine;
@@ -192,8 +207,10 @@ namespace
             status = ESL_STATUS_STARTING, text = "Wird vorbereitet.";
         else if (rules == nullptr || !rules->enabled)
             text = "Ausgeschaltet. Es wird für niemanden gesammelt.";
-        else if (rules->players.empty())
+        else if (!rules->everyone.on && rules->PlayersOn() == 0)
             text = "Es ist noch kein Spieler eingeschaltet.";
+        else if (!Collects(rules->everyone) && std::none_of(rules->players.begin(), rules->players.end(), Collects))
+            text = "Eingeschaltet, aber es ist nichts zum Sammeln gewählt.";
         else if (PolicyFaults() >= kMaxPolicyFaults)
             status = ESL_STATUS_LIMITED, text = "Die Spieler auf dem Server sind nicht zu erkennen. Bis zum Neustart wird für niemanden gesammelt.";
         else if (!engine.pass || !engine.body || !engine.lock || !engine.roll || !engine.rights)
@@ -201,7 +218,7 @@ namespace
         else if (engine.overlapSeen || !engine.loose)
             status = ESL_STATUS_LIMITED, text = "Lose Gegenstände werden bis zum Neustart des Servers nur aus der Nähe eingesammelt.";
         else
-            status = ESL_STATUS_ACTIVE, text = "Sammelt. Eingeschaltete Spieler: " + std::to_string(rules->players.size()) + ".";
+            status = ESL_STATUS_ACTIVE, text = ForWhom(*rules);
         if (status == mod.status && text == mod.statusText)
             return;
         mod.status = status;

@@ -1,6 +1,6 @@
 {
   "id": "loot_mod",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "name": "Enshrouded Loot Magnet",
   "description": "Auto-loot for Enshrouded with four live switches (ground items, own mined drops, enemy corpses, world chests), switched in game from its own menu (F9). Replaces AutolootCoop.",
   "authors": [

@@ -143,7 +143,7 @@ namespace MenuLabels
         case kTitle: return L"Automatisch sammeln";
         case kModeSolo: return L"Solo";
         case kModeHost: return L"Host \u2013 gilt nur f\u00FCr dich";
-        case kModeClient: return L"Online-Server \u2013 die Schalter wirken nur in deiner Welt";
+        case kModeClient: return L"Hier bestimmt der Server, die Schalter gelten nur in deiner Welt";
         case kModeUnknown: return L"\u2026";
         case kRowLabel0: return L"Alles vom Boden aufsammeln";
         case kRowLabel1: return L"Nur selbst Abgebautes";
@@ -159,7 +159,6 @@ namespace MenuLabels
         // Hints for rows that can be switched but have no effect right now.
         case kStateStarting: return L"Noch ohne Wirkung \u2013 wird gestartet";
         case kStateConflict: return L"AutolootCoop entfernen";
-        case kStateClient: return L"Hier ohne Wirkung \u2013 nur in deiner Welt";
         case kStateNoPlayer: return L"Ohne Wirkung \u2013 Spieler nicht erkannt";
         case kStateWaiting: return L"Ohne Wirkung, bis das Spiel l\u00E4uft";
         case kStateRestart: return L"Wirkt erst nach Neustart des Spiels";

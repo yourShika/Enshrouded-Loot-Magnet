@@ -27,8 +27,9 @@ namespace LootServer
                 (m_rules != nullptr ? " | the last valid settings stay" : " | everybody is off"));
             return;
         }
-        lines.push_back("loot_server_settings.json accepted: revision " + std::to_string(report.revision) + ", " +
-            std::to_string(rules->players.size()) + " of " + std::to_string(report.entries) + " players on" +
+        lines.push_back("loot_server_settings.json accepted: revision " + std::to_string(report.revision) + ", everyone " +
+            (rules->everyone.on ? "on, " : "off, ") + std::to_string(rules->PlayersOn()) + " of " + std::to_string(report.entries) +
+            " players with own settings on" +
             (rules->enabled ? "" : ", but the main switch is off") + (rules->observeOnly ? ", observe only" : ""));
         lines.insert(lines.end(), report.notes.begin(), report.notes.end());
         if (report.minedDrops && !m_minedDropsLogged)
@@ -50,10 +51,27 @@ namespace LootServer
         ReadResult result = StampOf(m_path, stamp);
         if (result == ReadResult::kOk)
         {
+            m_gone = false;
             if (m_state != SettingsState::kUnread && m_state != SettingsState::kMissing && stamp == m_stamp)
                 return;
             result = ReadText(m_path, text, stamp);
         }
+        if (result == ReadResult::kMissing)
+        {
+            if (m_state == SettingsState::kMissing)
+                return;
+            // Some programs save by deleting the old file first: one more second for them.
+            if (m_state != SettingsState::kUnread && !m_gone)
+            {
+                m_gone = true;
+                return;
+            }
+            const bool created = WriteText(m_path, kDefaultSettings, false);
+            lines.push_back(created ? "no loot_server_settings.json: created, it collects for everybody"
+                                    : "no loot_server_settings.json, and it cannot be created: the defaults count, it collects for everybody");
+            result = ReadText(m_path, text, stamp); // also what somebody else has put there meanwhile
+        }
+        m_gone = false;
         if (result == ReadResult::kUnreadable)
         {
             if (!m_busyLogged)
@@ -67,11 +85,10 @@ namespace LootServer
             m_stamp = stamp;
             Take(text, nowMs, lines);
         }
-        else if (m_state != SettingsState::kMissing)
+        else
         {
+            Take(kDefaultSettings, nowMs, lines);
             m_state = SettingsState::kMissing;
-            Replace(nullptr, nowMs);
-            lines.push_back("no loot_server_settings.json: everybody is off");
         }
     }
 }

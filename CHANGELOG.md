@@ -2,10 +2,34 @@
 
 Newest first. The full notes of each version are with its [release](https://github.com/yourShika/Enshrouded-Loot-Magnet/releases).
 
+## 2.1.0 · 2026-12-30
+
+The server package works without any set-up: extract it, start the server, and it collects for all players. For the game only the look
+of the F9 menu on a server changed. Full notes: [RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+**Server package**
+
+- **For everybody.** The new part `everyone` in `loot_server_settings.json` counts for every player without an entry of their own. An own
+  entry wins completely, also one that is off or has a mistake.
+- **No file needed.** If `loot_server_settings.json` is missing, the mod creates it: ground items, wild plants and enemy corpses for
+  everybody, chests off. Before, a missing file meant that nobody was on. An existing file is never written over.
+- A settings file of 2.0.0 keeps its meaning: without `everyone`, only the listed players count.
+- `consent` is optional, and the key of a player may have capital letters. An entry with `"enabled": true` that was off in 2.0.0 only because
+  of one of these is on now.
+- The zip now contains the mod below `esl/mods/loot_mod_server/`. Extract it into the server folder, or drag it into the window of ESL
+  Loader 0.12.0 or later. A newer zip over it is the whole update, because settings are never in it.
+- The status says for whom it collects, and the log line of an accepted settings file has `everyone on` or `everyone off`.
+
+**Menu (F9)**
+
+- On a server, one line at the top now says, in the normal text colour, that the server decides there and that the switches count only
+  in your own world. The rows keep their normal descriptions and the switches are drawn pale; you can still switch them for your own
+  world. Before, a red line on every row looked like an error. Only checked without the game.
+
 ## 2.0.0 · 2026-12-27
 
 The mod now stands alone, has an exclusion list and empties corpses without the old wait. It runs with Shroudtopia 0.1.1 as before,
-and now also with ESL Loader. Full notes: [RELEASE_NOTES.md](RELEASE_NOTES.md).
+and now also with ESL Loader. Full notes: [release 2.0.0](https://github.com/yourShika/Enshrouded-Loot-Magnet/releases/tag/v2.0.0).
 
 **New**
 

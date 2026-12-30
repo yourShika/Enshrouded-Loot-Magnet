@@ -114,8 +114,8 @@ namespace LootServer
             double radius = 0;
         };
 
-        // Checks the whole entry, also of a player who is off. on: this player may be collected for.
-        bool ReadPlayer(const Value& entry, const Limits& limits, PlayerRules& out, bool& on, std::uint32_t& asked, std::string& wrong,
+        // Checks the whole entry, also of a player who is off. everyone: without consent and label.
+        bool ReadPlayer(const Value& entry, bool everyone, const Limits& limits, PlayerRules& out, std::uint32_t& asked, std::string& wrong,
             std::vector<std::string>& reduced)
         {
             if (entry.type != Json::kObject)
@@ -124,23 +124,27 @@ namespace LootServer
                 return false;
             }
             const Fields fields{ entry, "", wrong };
-            bool enabled = false, confirmed = false;
-            const Value* consent = nullptr;
-            if (!fields.Flag("enabled", enabled) || !fields.Rows(false, asked) || (consent = fields.Get("consent", Json::kObject, true)) == nullptr)
+            bool enabled = false, confirmed = true;
+            if (!fields.Flag("enabled", enabled) || !fields.Rows(false, asked))
                 return false;
-            const Fields given{ *consent, "consent.", wrong };
-            const Value* at = nullptr;
-            if (!given.Flag("confirmed_by_player", confirmed) || (at = given.Get("at", Json::kString, true)) == nullptr)
-                return false;
-            if (!Matches(at->text, "dddd-dd-ddTdd:dd:ddZ"))
-                return given.Fail("at");
-            fields.Get("label", Json::kString, false);
+            if (!everyone)
+            {
+                if (const Value* consent = fields.Get("consent", Json::kObject, false))
+                {
+                    const Fields given{ *consent, "consent.", wrong };
+                    const Value* at = nullptr;
+                    if (!given.Flag("confirmed_by_player", confirmed) || (at = given.Get("at", Json::kString, true)) == nullptr)
+                        return false;
+                    if (!Matches(at->text, "dddd-dd-ddTdd:dd:ddZ"))
+                        return given.Fail("at");
+                }
+                fields.Get("label", Json::kString, false);
+            }
             const Value* radii = fields.Get("radius_m", Json::kObject, false);
             const Value* exclude = fields.Get("exclude", Json::kArray, false);
             if (!wrong.empty())
                 return false;
 
-            on = enabled && confirmed;
             out.rows = asked & limits.rows;
             for (int row = 0; row < LootCore::kRows; ++row)
             {
@@ -169,15 +173,41 @@ namespace LootServer
             }
             if (ids.size() > LootFilter::kMaxIds || !LootFilter::Build(out.filter, ids.data(), ids.size(), 1))
                 return fields.Fail("exclude");
+            out.on = enabled && confirmed;
             return true;
         }
     }
+
+    const char* const kDefaultSettings = R"({
+  "schema": 1,
+  "revision": 0,
+  "enabled": true,
+  "observe_only": false,
+  "limits": {
+    "categories": ["ground_pickables", "enemy_corpses", "world_chests"],
+    "max_radius_m": 8.0,
+    "events_per_player_pass": 2,
+    "events_per_tick": 4
+  },
+  "everyone": {
+    "enabled": true,
+    "categories": ["ground_pickables", "enemy_corpses"]
+  },
+  "players": {}
+}
+)";
 
     const PlayerRules* ServerRules::Find(std::uint64_t account) const
     {
         const auto found = std::lower_bound(players.begin(), players.end(), account,
             [](const PlayerRules& rules, std::uint64_t key) { return rules.account < key; });
-        return found != players.end() && found->account == account ? &*found : nullptr;
+        const PlayerRules& rules = found != players.end() && found->account == account ? *found : everyone;
+        return rules.on ? &rules : nullptr;
+    }
+
+    std::size_t ServerRules::PlayersOn() const
+    {
+        return static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const PlayerRules& rules) { return rules.on; }));
     }
 
     std::string FormatKey(std::uint64_t account)
@@ -223,28 +253,45 @@ namespace LootServer
         if (schema > 1)
             report.notes.push_back("the settings come from a newer version: what this version does not know is ignored");
 
+        const auto read = [&](const Value& entry, bool everyone, const std::string& name, PlayerRules& player)
+        {
+            std::vector<std::string> reduced;
+            std::uint32_t asked = 0;
+            wrong.clear();
+            if (!ReadPlayer(entry, everyone, limits, player, asked, wrong, reduced))
+                report.notes.push_back(name + " invalid: " + wrong);
+            if (!player.on)
+                return;
+            for (const std::string& what : reduced)
+                report.notes.push_back(name + ": " + what);
+            report.minedDrops = report.minedDrops || (asked & LootCore::kMinedDrops) != 0;
+        };
+        if (const Value* everyone = root.Find("everyone"))
+            read(*everyone, true, "everyone", rules.everyone);
+        if (rules.everyone.on && rules.everyone.rows == 0)
+            report.notes.push_back("everyone: no categories are left, nothing is collected");
         report.entries = players->members.size();
         for (std::size_t i = 0; i < players->members.size(); ++i)
         {
             const Json::Member& member = players->members[i];
             const std::string name = "player entry " + std::to_string(i + 1);
             PlayerRules player;
-            std::vector<std::string> reduced;
-            std::uint32_t asked = 0;
-            bool on = false;
-            wrong.clear();
-            if (!ParseKey(member.name, player.account))
-                wrong = "key";
-            if (!wrong.empty() || !ReadPlayer(member.value, limits, player, on, asked, wrong, reduced))
+            std::string key = member.name; // typed by hand perhaps: capital letters name the same player
+            std::transform(key.begin(), key.end(), key.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+            if (!ParseKey(key, player.account))
             {
-                report.notes.push_back(name + " invalid: " + wrong);
+                report.notes.push_back(name + " invalid: key");
                 continue;
             }
-            if (!on)
+            const auto same = std::find_if(rules.players.begin(), rules.players.end(), [&](const PlayerRules& other) { return other.account == player.account; });
+            if (same != rules.players.end()) // nobody knows which entry is meant: off
+            {
+                same->on = false;
+                report.notes.push_back(name + " invalid: key used twice");
                 continue;
-            for (const std::string& what : reduced)
-                report.notes.push_back(name + ": " + what);
-            report.minedDrops = report.minedDrops || (asked & LootCore::kMinedDrops) != 0;
+            }
+            // Also an entry that is off or wrong stays in the list: everyone does not count for this player.
+            read(member.value, false, name, player);
             rules.players.push_back(player);
         }
         std::sort(rules.players.begin(), rules.players.end(), [](const PlayerRules& a, const PlayerRules& b) { return a.account < b.account; });

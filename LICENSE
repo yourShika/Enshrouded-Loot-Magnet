@@ -39,8 +39,8 @@ software or its use. Your permission ends if you break this license.
 4. Parts with other terms
 
 - Work of others stays under its own license: Auto Loot Plus, AutolootCoop, Shroudtopia and Enshrouded
-  Minimap (all MIT). Their notices are in `docs/LICENSE-THIRD-PARTY.md`, in the packages in
-  `THIRD-PARTY-NOTICES.md`.
+  Minimap (all MIT). Their notices are in `THIRD-PARTY-NOTICES.md`, which is also part of every
+  package.
 - Data that comes from Enshrouded belongs to Keen Games.
 - The files in `sdk/` are under the MIT License (`sdk/LICENSE.txt`), so that everybody can make mods
   for ESL Loader with them.

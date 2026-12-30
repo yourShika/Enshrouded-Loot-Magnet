@@ -1,36 +1,35 @@
-Enshrouded Loot Magnet Server @VERSION@ - Paket für den ESL Loader
-=============================================================
+Enshrouded Loot Magnet Server @VERSION@
+=====================================
 
-Was ist das?
-Der Server-Teil sammelt auf deinem eigenen Server für einzelne Spieler automatisch
-ein. Nur für Spieler, die das wollen und die du dafür einschaltest. Für alle
-anderen ändert sich nichts. Niemand muss an seinem Spiel etwas installieren.
+Sammelt auf deinem Enshrouded-Server automatisch ein, von Anfang an für alle Spieler:
+lose Gegenstände, wilde Pflanzen und die Beute besiegter Gegner. Die Spieler müssen
+nichts installieren.
 
-VERSUCH: Dieser Teil lief bisher nur auf einer Kopie des Servers ohne Spieler. Mit
-echten Spielern ist er noch nicht geprüft. Sichere vorher den Spielstand des Servers
-und probiere ihn erst mit einer Kopie aus.
+VERSUCH: Am 30.12.2026 liefen ESL Loader 0.12.0 und Loot Magnet Server 2.1.0 auf einem
+echten Server in AMP (Linux mit Wine); laut Betreiber funktioniert es
+dort. Ein Server mit vielen Spielern ist nicht getestet. Sichere vorher den
+Spielstand.
 
 Installieren
-1. Den Server beenden und seinen Spielstand sichern.
-2. ESL Loader (ab Version 0.11.0) auf dem Rechner öffnen, auf dem der Server liegt:
-   https://github.com/yourShika/Enshrouded-Modloader
-3. Diese Zip-Datei in das Fenster ziehen und auf "Installieren" klicken. Nicht
-   entpacken.
-4. Auf "Server starten" klicken.
+1. Den Server beenden. ESL Loader für den Server einrichten, ab Version 0.12.0:
+   https://github.com/yourShika/Enshrouded-Modloader/releases
+   Wie das geht, auch in AMP, unter Linux und mit Wine, steht in seiner Anleitung.
+2. Diese Zip-Datei in den Serverordner entpacken, also dorthin, wo
+   enshrouded_server.exe liegt. Der Ordner "esl" kommt zu dem, der schon da ist.
+3. Den Server starten. Fertig.
+Läuft der Server auf diesem PC, kannst du die Zip-Datei auch in das Fenster von
+ESL Loader ziehen.
 
-Spieler auswählen
-Nach der Installation sammelt der Server für niemanden.
-1. Der Spieler verbindet sich einmal mit dem Server.
-2. In ESL Loader unter Server, Mods bei Loot Magnet Server die Einstellungen öffnen.
-   Unter "Für wen?" den Spieler einschalten. Frag ihn vorher.
-3. Festlegen, was gesammelt wird und wie weit. Gegenstände, die er nicht will,
-   kommen auf seine eigene Liste "Nie einsammeln".
-Die Änderung wirkt ohne Neustart nach etwa zwei Sekunden.
+Läuft es?
+In der Konsole des Servers und in ESL Loader steht "Sammelt für alle Spieler.".
+Mehr steht in esl\logs\esl-server.log.
 
-Spieler auswählen ohne ESL Loader
-Die Auswahl steht in
-esl\config\<Profil>\loot_mod_server\loot_server_settings.json. Nach der Installation
-gibt es die Datei noch nicht. Lege sie mit einem Texteditor an:
+Ändern
+Beim ersten Start legt die Mod diese Datei an:
+esl\config\standard\loot_mod_server\loot_server_settings.json
+("standard" ist das Profil. Benutzt du ein anderes, heißt der Ordner wie dieses.)
+Ändere sie mit einem Texteditor oder in ESL Loader unter "Für wen?". Das wirkt ohne
+Neustart nach etwa zwei Sekunden. Ein Beispiel, in dem ein Spieler ausgenommen ist:
 
 {
   "schema": 1,
@@ -43,50 +42,55 @@ gibt es die Datei noch nicht. Lege sie mit einem Texteditor an:
     "events_per_player_pass": 2,
     "events_per_tick": 4
   },
+  "everyone": {
+    "enabled": true,
+    "categories": ["ground_pickables", "enemy_corpses"]
+  },
   "players": {
-    "0x0123456789abcdef": {
-      "enabled": true,
-      "categories": ["ground_pickables", "enemy_corpses"],
-      "consent": { "confirmed_by_player": true, "at": "2026-12-24T12:00:00Z" }
-    }
+    "0x0123456789abcdef": { "enabled": false }
   }
 }
 
-- Setze statt 0x0123456789abcdef den Schlüssel des Spielers ein. Du findest ihn bei
-  "key" in esl\data\loot_mod_server\seen_players.json, sobald der Spieler einmal
-  verbunden war. Bei "last" steht, wann er zuletzt da war (Weltzeit).
-- Mehrere Spieler trennst du mit einem Komma nach der schließenden Klammer.
-- "categories": lose Gegenstände und Pflanzen (ground_pickables), Leichen von Gegnern
-  (enemy_corpses), Truhen (world_chests). Unter "limits" steht, was höchstens erlaubt ist.
-- "consent": Er hat zugestimmt, und wann. Ohne das bleibt er aus.
-- Ob der Server die Datei angenommen hat, steht nach etwa zwei Sekunden in
-  esl\logs\esl-server.log: "accepted" oder "NOT accepted" mit der Stelle.
+- "everyone" gilt für alle, die nicht unter "players" stehen. "categories" sagt, was
+  gesammelt wird: Loses und Pflanzen (ground_pickables), Leichen von Gegnern
+  (enemy_corpses), Truhen (world_chests).
+- Truhen sind am Anfang aus, denn jede gibt es nur einmal für alle. Willst du sie auch
+  sammeln lassen, ergänze "world_chests" bei "everyone".
+- Ein Spieler mit eigenem Eintrag unter "players" bekommt nur, was dort steht. Ohne
+  "categories" ist das nichts. Mehrere Einträge trennst du mit einem Komma.
+- Den Schlüssel eines Spielers findest du bei "key" in
+  esl\data\loot_mod_server\seen_players.json, sobald er einmal verbunden war.
+- Für niemanden mehr sammeln: ganz oben "enabled": false.
+- Ist die Datei fehlerhaft, gilt die letzte gültige weiter, nach einem Neustart sammelt
+  die Mod für niemanden. Die Stelle steht im Log. Löschst du die Datei, legt die Mod sie
+  neu an und sammelt wieder für alle.
 Alle Angaben: https://github.com/yourShika/Enshrouded-Loot-Magnet/blob/main/docs/server.md
 
-Ist die Datei beschädigt?
-Ein laufender Server nutzt so lange die letzte gültige Auswahl, nach einem Neustart
-sammelt er für niemanden. Berichtige die Datei oder lösche sie. Ohne die Datei sammelt
-der Server nach etwa zwei Sekunden für niemanden mehr.
+Aktualisieren
+Den Server beenden, die neue Zip-Datei darüber entpacken, den Server starten. Deine
+Einstellungen sind nicht in der Zip-Datei und bleiben, wie sie sind.
+
+Von Version 2.0.0
+Deine Datei loot_server_settings.json bleibt und gilt weiter, also nur für die Spieler,
+die du dort eingetragen hast. In der Datei aus dem Paket mit ESL Loader ist noch alles
+aus. Soll die Mod für alle sammeln, lösche die Datei. Oder setze oben "enabled": true
+und ergänze "everyone" wie im Beispiel, dann bleiben deine Spieler eingetragen.
+Eine Ausnahme: War ein Spieler mit "enabled": true in 2.0.0 nur aus, weil "consent"
+fehlte oder sein Schlüssel Großbuchstaben hatte, ist er jetzt an.
 
 Gut zu wissen
-- Die Auswahl gilt für die Welt dieses Profils. Für eine andere Welt nimm ein
-  eigenes Profil.
-- Selbst Abgebautes sammelt der Server-Teil nicht: Wem es gehört, ist dort nicht zu
-  erkennen.
 - Lose Gegenstände und Pflanzen kommen nur, wenn der Spieler in seinem Spiel das
-  automatische Aufheben an hat.
-- Reife Feldpflanzen erntet die Mod für einen eingeschalteten Spieler nur, solange er E
-  gedrückt hält. Wem das Feld gehört, kann sie nicht erkennen.
-- Gäste und Besucher dürfen in Enshrouded keine Behälter öffnen. Für sie sammelt die
-  Mod keine Leichen, Truhen und Pflanzen.
-- Nach einem Update des Spiels schaltet sich die Mod ab, wenn sie nicht mehr passt.
+  automatische Aufheben an hat. Selbst Abgebautes sammelt die Mod nicht.
+- Reife Feldpflanzen erntet sie nur, solange der Spieler E gedrückt hält.
+- Für Gäste und Besucher sammelt sie keine Leichen, Truhen und Pflanzen.
+- Nach einem Update des Spiels schaltet sie sich ab, wenn sie nicht mehr passt.
 
 Entfernen
-In ESL Loader bei der Mod auf "…" und dann auf "Entfernen …".
+Den Server beenden und den Ordner esl\mods\loot_mod_server löschen, oder in ESL Loader
+bei der Mod auf "…" und dann auf "Entfernen …".
 
 Projektseite: https://github.com/yourShika/Enshrouded-Loot-Magnet
 
-Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Lizenz: nur
-nicht-kommerzielle Nutzung (siehe
-LICENSE.txt), Teile von anderen: siehe THIRD-PARTY-NOTICES.md. Nutzung auf eigene
-Gefahr.
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Nutzung auf eigene Gefahr.
+Lizenz: nur nicht-kommerzielle Nutzung (siehe LICENSE.txt), Teile von anderen: siehe
+THIRD-PARTY-NOTICES.md. Beide Dateien liegen in esl\mods\loot_mod_server.

@@ -1,6 +1,6 @@
 # Das Menü von Loot Magnet
 
-Diese Seite beschreibt Version 2.0.0. Wie weit sie im Spiel ausprobiert ist, steht oben in der
+Diese Seite beschreibt Version 2.1.0. Wie weit sie im Spiel ausprobiert ist, steht oben in der
 [README](../README.de.md).
 
 <p align="center">
@@ -25,6 +25,11 @@ dafür nicht mehr gebraucht. Beide Mods laufen auch zusammen.
 
 Es schließt sich von selbst, wenn du das Fenster wechselst oder ein Fenster des Spiels
 mit Mauszeiger öffnest. Laufen und Umsehen geht auch bei offenem Menü.
+
+Die Schalter gelten in deiner eigenen Welt, allein oder als Gastgeber. Bist du auf einem Server,
+bestimmt er, was gesammelt wird. Das Menü sagt das oben in einer Zeile: „Hier bestimmt der
+Server, die Schalter gelten nur in deiner Welt“. Die Schalter sind dann blass gezeichnet, für
+deine eigene Welt kannst du sie trotzdem umstellen. Es ist kein Fehler.
 
 ## Tasten
 
@@ -146,7 +151,8 @@ nur noch `loot_menu.json`.
 
 Läuft noch eine alte Minimap Plus, die selbst ein Loot-Menü auf F9 hat, erkennt die Mod
 das beim ersten Tastendruck. Sie zeigt „Bitte Minimap Plus aktualisieren“ und nimmt für
-diese Sitzung **F8**. Bei diesem ersten Druck können beide Menüs aufgehen.
+diese Sitzung **F8**. Bei diesem ersten Druck können beide Menüs aufgehen. Auf einem
+Server steht oben stattdessen die Zeile zum Server, der Hinweis steht dann nur im Log.
 
 ## Wenn das Menü nicht erscheint
 

@@ -163,7 +163,7 @@ namespace LootMenu
         switch (reason)
         {
         case kReasonOk: break;
-        case kReasonClient: v.reasonLabel = MenuLabels::kStateClient; break;
+        case kReasonClient: v.elsewhere = true; break;       // nothing is wrong, the mode line says it once
         case kReasonSiteFailed: v.reasonLabel = MenuLabels::kStateError; break;
         case kReasonConflict: v.reasonLabel = MenuLabels::kStateConflict; break;
         case kReasonUnsafe: v.reasonLabel = MenuLabels::kStateUnsafe; break;
@@ -440,10 +440,10 @@ namespace LootMenu
                     b.Text(rowSubs[r], b.X(kRowTextLeft), b.Y(top + 37.0f), FrameBuilder::kLeft, kMuted, 1.0f);
 
                 const float pillX = b.X(kPanelW - kPillRight - kPillHalfW), pillY = b.Y(top + kRowH * 0.5f);
-                b.Pill(pillX, pillY, v.knob, v.locked ? kPillLocked : (v.on ? kPillOn : kPillOff), a);
+                b.Pill(pillX, pillY, v.knob, v.locked ? kPillLocked : (v.on ? kPillOn : kPillOff), v.elsewhere ? kLockedAlpha : a);
                 if (!v.locked && v.stateLabel != MenuLabels::kNoLabel)
                     b.Text(v.stateLabel, b.X(kPanelW - kPillRight - 2.0f * kPillHalfW - 10.0f), pillY + b.S(1.0f), FrameBuilder::kRight,
-                        v.stateLabel == MenuLabels::kStateIncluded ? kMuted : kInk, 1.0f);
+                        v.elsewhere || v.stateLabel == MenuLabels::kStateIncluded ? kMuted : kInk, 1.0f);
             }
         }
 
@@ -536,10 +536,11 @@ namespace LootMenu
         b.Text(MenuLabels::kTitle, b.X(kTextLeft), b.Y(kTitleY), FrameBuilder::kLeft, kInk, 1.0f);
         const float ruleH = (std::max)(0.5f, b.S(0.75f));
         b.Box(b.X(kPanelW * 0.5f), b.Y(kTitleRuleY), b.S(kPanelW * 0.5f - 16.0f), ruleH, ruleH, kGold, 0.95f);
-        if (core.UpdateNotice())
+        const bool server = core.ModeLabel() == MenuLabels::kModeClient;    // explains the pale switches, so it goes first
+        if (core.UpdateNotice() && !server)
             b.Text(MenuLabels::kNoticeUpdateMinimap, b.X(kTextLeft), b.Y(kModeY), FrameBuilder::kLeft, kWarn, 1.0f);
         else
-            b.Text(core.ModeLabel(), b.X(kTextLeft), b.Y(kModeY), FrameBuilder::kLeft, kMuted, 1.0f);
+            b.Text(core.ModeLabel(), b.X(kTextLeft), b.Y(kModeY), FrameBuilder::kLeft, server ? kInk : kMuted, 1.0f);
 
         // Page tabs, right-aligned. Without the subclass Tab stays the game's key, so there is one page.
         const bool fallback = core.Input() == InputKind::Fallback;

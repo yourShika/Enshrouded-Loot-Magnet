@@ -19,8 +19,9 @@ namespace LootServer
     ReadResult StampOf(const std::wstring& path, FileStamp& stamp);
     // stamp: as it was before the first byte was read. A file above 4 MB is unreadable.
     ReadResult ReadText(const std::wstring& path, std::string& text, FileStamp& stamp);
-    // <path>.tmp, flushed, then moved over path. False: the old file is still there.
-    bool WriteText(const std::wstring& path, const std::string& text);
+    // <path>.tmp, flushed, then moved to path. False: what was there is still there, and so it is always
+    // if replace is false and there is a file.
+    bool WriteText(const std::wstring& path, const std::string& text, bool replace = true);
     void KeepDamaged(const std::wstring& path); // a copy as <path>.bad
 
     std::string UtcNow(); // 2026-12-24T12:00:00Z

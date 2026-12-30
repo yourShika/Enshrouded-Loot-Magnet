@@ -75,7 +75,7 @@ namespace LootServer
         return ReadResult::kOk;
     }
 
-    bool WriteText(const std::wstring& path, const std::string& text)
+    bool WriteText(const std::wstring& path, const std::string& text, bool replace)
     {
         const std::wstring temporary = path + L".tmp";
         bool written = false;
@@ -85,7 +85,7 @@ namespace LootServer
             written = file.IsOpen() && WriteFile(file.handle, text.data(), static_cast<DWORD>(text.size()), &bytes, nullptr) &&
                 bytes == text.size() && FlushFileBuffers(file.handle);
         }
-        if (written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
             return true;
         DeleteFileW(temporary.c_str());
         return false;

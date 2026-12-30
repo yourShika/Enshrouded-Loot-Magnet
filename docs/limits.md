@@ -23,11 +23,11 @@ What the mod leaves alone, and why. The rows are the four switches of the menu, 
 - **Rights:** plants, corpses and chests need three of the game's player rights (AccessInventories, EditBase, EditWorld). Without them
   nothing is looted there, so the mod never takes what the game wouldn't let you take with E. In **adventures** the game takes these
   rights from everybody.
-- **Someone else's world or a dedicated server:** the server does the looting, so the rows have no effect there. You can still change
-  the switches.
-- **Your own dedicated server:** the server package (experimental) collects for players that the admin has enabled **at their
-  request**. Nobody is enabled at first, the players install nothing, and nothing is collected for the others. What the mod takes for
-  one player is gone for the others, as if that player had taken it by hand. It has its own rules and limits:
+- **Someone else's world or a dedicated server:** the server decides what is collected, so the switches in the menu do not count there.
+  You can still change them for your own world.
+- **Your own dedicated server:** the server package (experimental) collects for all players from the start, chests excepted. The
+  admin can give single players their own settings or switch them off. The players install nothing. What the mod takes for one player is
+  gone for the others, as if that player had taken it by hand. It has its own rules and limits:
   [server.md](server.md), in German.
 - **Many players:** if more than 16 players are seen within 10 seconds, the rows pause for 10 minutes, because the players can't be
   told apart.

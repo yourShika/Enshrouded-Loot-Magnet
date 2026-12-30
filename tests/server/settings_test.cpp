@@ -29,6 +29,7 @@ namespace
     {
         return std::string(R"("enabled":true,"categories":["ground_pickables","enemy_corpses","world_chests"],)") + kConsent + (more.empty() ? "" : "," + more);
     }
+    const char* const kForAll = R"("enabled":true,"observe_only":false,"everyone":{"enabled":true,"categories":["ground_pickables","enemy_corpses"]})";
     std::string File(const std::string& players, const std::string& top = R"("enabled":true,"observe_only":false)", const std::string& limits = kLimits)
     {
         return R"({"schema":1,"revision":3,)" + top + R"(,"limits":)" + limits + R"(,"players":{)" + players + "}}";
@@ -98,6 +99,8 @@ namespace
         CHECK(p.ok && p.a() == nullptr && p.report.notes.empty() && p.report.entries == 1, "switched off");
         p = Parse(File(Player(kKeyA, R"("enabled":true,"categories":["enemy_corpses"],"consent":{"confirmed_by_player":false,"at":"2026-12-24T12:00:00Z"})")));
         CHECK(p.ok && p.a() == nullptr && p.report.notes.empty(), "not confirmed by the player");
+        p = Parse(File(Player(kKeyA, R"("enabled":true,"categories":["enemy_corpses"])")));
+        CHECK(p.ok && p.a() != nullptr && p.a()->rows == LootCore::kEnemyCorpses && p.report.notes.empty(), "no consent in the file: not asked for");
         CHECK(!Parse(File(Player(kKeyA, On()), R"("enabled":false,"observe_only":false)")).rules.enabled, "main switch");
         CHECK(Parse(File("", R"("enabled":true,"observe_only":true)")).rules.observeOnly, "observe only");
 
@@ -147,7 +150,7 @@ namespace
             { On(R"("radius_m":{"enemy_corpses":1.5})"), "radius_m.enemy_corpses" }, { On(R"("radius_m":{"enemy_corpses":"6"})"), "radius_m.enemy_corpses" },
             { On(R"("radius_m":6)"), "radius_m" }, { On(R"("exclude":["0xacb994b8"])"), "exclude" }, { On(R"("exclude":["0x00000000"])"), "exclude" },
             { On(R"("exclude":[2897843384])"), "exclude" }, { On(R"("exclude":{})"), "exclude" }, { On(R"("label":5)"), "label" },
-            { std::string(R"("enabled":"yes",)") + kConsent, "enabled" }, { kConsent, "enabled" }, { R"("enabled":true)", "consent" },
+            { std::string(R"("enabled":"yes",)") + kConsent, "enabled" }, { kConsent, "enabled" },
             { R"("enabled":true,"consent":true)", "consent" }, { R"("enabled":true,"consent":{"at":"2026-12-24T12:00:00Z"})", "consent.confirmed_by_player" },
             { R"("enabled":true,"consent":{"confirmed_by_player":true})", "consent.at" },
             { R"("enabled":true,"consent":{"confirmed_by_player":true,"at":"yesterday"})", "consent.at" },
@@ -178,13 +181,29 @@ namespace
         CHECK(Parse(File(Player(kKeyA, On(list(1025))))).a() == nullptr, "1025 items");
 
         // Rule 3: the key.
-        for (const char* key : { "81985529216486895", "0x0123456789ABCDEF", "0x0000000000000000", "0123456789abcdef", "0x0123456789abcde", "0x0123456789abcdef0", "0X0123456789abcdef", "" })
+        for (const char* key : { "81985529216486895", "0x0000000000000000", "0123456789abcdef", "0x0123456789abcde", "0x0123456789abcdef0", "0x0123456789abcdeg", "" })
         {
             p = Parse(File(Player(key, On()) + "," + Player(kKeyB, On())));
-            CHECK(p.ok && p.rules.players.size() == 1 && p.b() != nullptr && Has(p.report, "player entry 1 invalid: key"), "key %s", key);
+            CHECK(p.ok && p.rules.players.size() == 1 && p.rules.PlayersOn() == 1 && p.b() != nullptr && Has(p.report, "player entry 1 invalid: key"), "key %s", key);
         }
         std::uint64_t account = 0;
         CHECK(FormatKey(kAccountA) == kKeyA && ParseKey(kKeyA, account) && account == kAccountA, "key both ways");
+        CHECK(!ParseKey("0x0123456789ABCDEF", account), "only the settings file may have capital letters");
+        for (const char* key : { "0x0123456789ABCDEF", "0x0123456789abCDef", "0X0123456789ABCDEF" })
+        {
+            p = Parse(File(Player(key, R"("enabled":false)"), kForAll));
+            CHECK(p.ok && p.a() == nullptr && p.b() == &p.rules.everyone && p.report.notes.empty(), "%s is off, not everyone", key);
+            p = Parse(File(Player(key, On())));
+            CHECK(p.ok && p.a() != nullptr && p.report.notes.empty(), "%s is on", key);
+        }
+        for (const bool offFirst : { true, false })
+        {
+            const std::string off = Player("0x0123456789ABCDEF", R"("enabled":false)"), on = Player(kKeyA, On());
+            p = Parse(File((offFirst ? off + "," + on : on + "," + off) + "," + Player("0X0123456789ABCDEF", On()), kForAll));
+            CHECK(p.ok && p.a() == nullptr && p.b() != nullptr && p.rules.players.size() == 1 && p.report.notes.size() == 2 &&
+                    Has(p.report, "player entry 2 invalid: key used twice") && Has(p.report, "player entry 3 invalid: key used twice"),
+                "the same player more than once: off");
+        }
 
         // Rule 7: mined drops.
         const char* const all = R"({"categories":["ground_pickables","mined_drops","enemy_corpses","world_chests"],"max_radius_m":8,"events_per_player_pass":2,"events_per_tick":4})";
@@ -213,6 +232,53 @@ namespace
         }
     }
 
+    // "everyone": for every player without an entry of their own.
+    void TestEveryone()
+    {
+        const auto everyone = [](const std::string& body, const std::string& players = "", const char* limits = kLimits) {
+            return Parse(File(players, R"("enabled":true,"observe_only":false,"everyone":)" + body, limits));
+        };
+        CHECK(!Parse(File("")).rules.everyone.on, "a file of 2.0.0: nobody");
+        Parsed p = everyone(R"({"enabled":true,"categories":["ground_pickables","enemy_corpses"],"radius_m":{"enemy_corpses":5.0},"exclude":["0xACB994B8"]})",
+            Player(kKeyA, On()) + "," + Player(kKeyB, R"("enabled":false,"categories":["enemy_corpses"])"));
+        const PlayerRules* const all = p.rules.Find(kAccountC);
+        CHECK(p.ok && p.report.notes.empty() && all == &p.rules.everyone && all == p.rules.Find(1) && all == p.rules.Find(~0ull), "everybody without an entry");
+        CHECK(all->rows == (LootCore::kGround | LootCore::kEnemyCorpses) && all->radius[0] == 6.0f && all->radius[2] == 5.0f && all->filter.Contains(0xACB994B8), "what is given for them");
+        CHECK(p.a() != nullptr && p.a() != all && (p.a()->rows & LootCore::kWorldChests) != 0 && !p.a()->filter.Contains(0xACB994B8), "an own entry wins completely");
+        CHECK(p.b() == nullptr && p.rules.PlayersOn() == 1 && p.report.entries == 2, "also one that is off");
+        p = everyone(R"({"enabled":true,"categories":["enemy_corpses"]})", Player(kKeyA, On(R"("radius_m":{"enemy_corpses":99})")) + ",\"" + kKeyB + "\":5");
+        CHECK(p.ok && p.rules.everyone.on && p.a() == nullptr && p.b() == nullptr && p.rules.Find(kAccountC) != nullptr && p.report.notes.size() == 2, "a wrong entry is off, not everyone");
+        p = everyone(R"({"enabled":true})");
+        CHECK(p.rules.Find(1)->rows == 0 && p.report.notes.size() == 1 && Has(p.report, "everyone: no categories are left, nothing is collected"), "no categories = none, and the log says so");
+        CHECK(everyone(R"({"enabled":false})").report.notes.empty(), "nothing to say if it is off");
+        p = everyone(R"({"enabled":false,"categories":["enemy_corpses"]})", Player(kKeyA, On()));
+        CHECK(p.ok && p.rules.Find(1) == nullptr && p.a() != nullptr && p.report.notes.empty(), "off for everybody else");
+        CHECK(everyone(R"({"enabled":true,"consent":5,"label":5})").rules.everyone.on, "consent and label mean nothing here");
+
+        const char* const narrow = R"({"categories":["enemy_corpses","mined_drops"],"max_radius_m":4.0,"events_per_player_pass":1,"events_per_tick":1})";
+        p = everyone(R"({"enabled":true,"categories":["ground_pickables","mined_drops","enemy_corpses"],"radius_m":{"enemy_corpses":7.5}})", "", narrow);
+        CHECK(p.rules.everyone.rows == LootCore::kEnemyCorpses && p.rules.everyone.radius[2] == 4.0f && p.report.minedDrops && p.report.notes.size() == 2 &&
+                Has(p.report, "everyone: radius_m.enemy_corpses is above limits.max_radius_m, the limit counts") &&
+                Has(p.report, "everyone: ground_pickables is not in limits.categories and stays off"),
+            "limits win here too");
+
+        const struct { const char *body, *field; } wrong[] = { { "true", "entry" }, { "null", "entry" }, { "{}", "enabled" }, { R"({"enabled":1})", "enabled" },
+            { R"({"enabled":true,"categories":["chests"]})", "categories" }, { R"({"enabled":true,"radius_m":{"world_chests":8.5}})", "radius_m.world_chests" },
+            { R"({"enabled":true,"exclude":["1"]})", "exclude" } };
+        for (const auto& w : wrong)
+        {
+            p = everyone(w.body, Player(kKeyA, On()));
+            CHECK(p.ok && p.rules.Find(1) == nullptr && p.a() != nullptr && p.report.notes.size() == 1 && Has(p.report, (std::string("everyone invalid: ") + w.field).c_str()),
+                "only everyone is off because of %s", w.field);
+        }
+
+        p = Parse(kDefaultSettings);
+        CHECK(p.ok && p.report.notes.empty() && !p.report.minedDrops && p.report.revision == 0 && p.report.entries == 0 && p.rules.enabled && !p.rules.observeOnly &&
+                p.rules.eventsPerPass == 2 && p.rules.eventsPerTick == 4 && p.rules.players.empty(), "the defaults");
+        CHECK(p.rules.everyone.on && p.rules.everyone.rows == (LootCore::kGround | LootCore::kEnemyCorpses) && p.rules.everyone.radius[0] == 6.0f && p.rules.everyone.filter.count == 0,
+            "ground, plants and enemies for everybody, no chests");
+    }
+
     // The example files for administrators without the launcher: the reader must take them as they are.
     void TestGuides()
     {
@@ -227,7 +293,7 @@ namespace
             const Parsed p = Parse(text.substr(from + 1, to - from + 1));
             CHECK(p.ok && p.report.error.empty() && p.report.notes.empty() && p.report.entries == 1 && p.rules.enabled && !p.rules.observeOnly,
                 "%ls: accepted without a note (%s)", path, p.report.error.c_str());
-            CHECK(p.a() != nullptr && p.a()->rows == (LootCore::kGround | LootCore::kEnemyCorpses) && p.a()->radius[2] == 6.0f, "%ls: the player is on", path);
+            CHECK(p.rules.everyone.on && p.rules.everyone.rows == (LootCore::kGround | LootCore::kEnemyCorpses) && p.a() == nullptr, "%ls: on for everybody but one player", path);
         }
     }
 
@@ -244,7 +310,9 @@ namespace
             std::string error;
             CHECK(Json::Parse(ReadAll(folder + L"\\invalid\\" + b.name + L".json"), whole, error) && whole.Find("document") != nullptr, "bad example is there");
             const Parsed p = Parse(Json::Write(*whole.Find("document")));
-            CHECK(p.ok == b.fileOk && p.rules.players.empty(), "bad example %ls switches nobody on", b.name);
+            CHECK(p.ok == b.fileOk && !p.rules.everyone.on, "bad example %ls", b.name);
+            for (const PlayerRules& player : p.rules.players) // server-no-consent is no mistake any more, but it has no categories
+                CHECK(!player.on || player.rows == 0, "bad example %ls collects for nobody", b.name);
         }
     }
 
@@ -341,6 +409,21 @@ namespace
         infos.Set(3, kAccountA, 3, 0x01);
         CHECK(decide(3) == LootCore::kCollect && ReadSighting(3, seen) && seen.rights == 0x01 && seen.account == kAccountA, "rights changed: seen");
         CHECK(!ReadSighting(64, seen), "nobody in slot 64 yet");
+
+        // Everyone: C has no entry, B is off, A has a mistake in his.
+        const Parsed all = Parse(File(Player(kKeyB, R"("enabled":false)") + "," + Player(kKeyA, R"("enabled":true,"exclude":5)"), kForAll));
+        PublishRules(&all.rules);
+        CHECK(decide(5) == LootCore::kCollect && out.rows == (LootCore::kGround | LootCore::kEnemyCorpses) && out.filter == &all.rules.everyone.filter && out.sessionKey != 0 &&
+                out.eventsPerPass == 2, "everyone");
+        const std::uint64_t ofC = out.sessionKey;
+        CHECK(decide(4) == LootCore::kVanilla && decide(3) == LootCore::kVanilla, "off and wrong entries are not everyone");
+        infos.Set(6, 0x7777);
+        CHECK(decide(6) == LootCore::kCollect && out.sessionKey != ofC && out.filter == &all.rules.everyone.filter, "two players of everyone are two sessions");
+        call = Call(infos, 5);
+        call.autoCollect = false;
+        CHECK(ServerPolicy(call, out) == LootCore::kCollect && out.rows == LootCore::kEnemyCorpses, "the option of the player counts here too");
+        infos.Raw(6, 6, 1 << 6 | 5, 0);
+        CHECK(decide(6) == LootCore::kVanilla, "no account: not everyone");
 
         // 16 players with ids up to 64, every second one released; one entry is damaged.
         std::string players;
@@ -441,10 +524,11 @@ namespace
             CHECK(file.State() == SettingsState::kUnread, "nothing read yet");
             poll(file, 1000);
             poll(file, 2000);
-            CHECK(file.State() == SettingsState::kMissing && !isOn() && LogCount("everybody is off") == 1, "no file: off, one line");
+            CHECK(file.State() == SettingsState::kValid && isOn() && ReadAll(path) == kDefaultSettings && !Exists(path + L".tmp") && LogCount("created, it collects for everybody") == 1 &&
+                    LogCount("accepted: revision 0, everyone on, 0 of 0 players with own settings on") == 1, "no file: created, on for everybody, said once");
             WriteAll(path, File(Player(kKeyA, On(R"("label":"Geheimname")"))));
             poll(file, 3000);
-            CHECK(file.State() == SettingsState::kValid && isOn() && LogCount("accepted: revision 3, 1 of 1 players on") == 1, "accepted with the next look");
+            CHECK(file.State() == SettingsState::kValid && isOn() && LogCount("accepted: revision 3, everyone off, 1 of 1 players with own settings on") == 1, "accepted with the next look");
             poll(file, 4000);
             CHECK(LogCount("accepted: revision 3") == 1, "an unchanged file is not read again");
 
@@ -458,7 +542,7 @@ namespace
             poll(file, 7000);
             CHECK(file.State() == SettingsState::kValid && !isOn(), "repaired, with a byte order mark: switched off");
             CHECK(before->players.size() == 1, "a hook may still read the old rules");
-            CHECK(ReadAll(path).size() > 10 && !Exists(path + L".tmp") && !Exists(path + L".bad"), "the mod never writes this file");
+            CHECK(ReadAll(path).size() > 10 && !Exists(path + L".tmp") && !Exists(path + L".bad"), "the mod never writes over this file");
 
             WriteAll(path, File(Player(kKeyA, On())));
             poll(file, 30000);
@@ -471,17 +555,59 @@ namespace
             CHECK(isOn() && LogCount("cannot be read now") == 1, "held by somebody: the rules stay, one line");
             CloseHandle(holder);
             poll(file, 33000);
-            CHECK(isOn() && LogCount("1 of 1 players on") == 3, "read when it is free");
-            DeleteFileW(path.c_str());
+            CHECK(isOn() && LogCount("1 of 1 players with") == 3, "read when it is free");
+
+            // Deleted and written again between two looks, or with one look in between: some programs save like this.
+            WriteAll(path, File(Player(kKeyA, std::string(R"("enabled":false,)") + kConsent)));
             poll(file, 34000);
-            CHECK(file.State() == SettingsState::kMissing && !isOn() && file.Rules() == nullptr, "deleted: everybody is off");
+            CHECK(!isOn(), "off");
+            DeleteFileW(path.c_str());
+            poll(file, 35000);
+            CHECK(!Exists(path) && !isOn() && LogCount("no loot_server_settings.json") == 1, "gone for one look: the last rules stay");
+            WriteAll(path, File(Player(kKeyA, std::string(R"("enabled":false,)") + kConsent) + " "));
+            poll(file, 36000);
+            CHECK(!isOn() && file.State() == SettingsState::kValid, "back again");
+            const ServerRules* const last = file.Rules();
+            DeleteFileW(path.c_str());
+            poll(file, 37000);
+            poll(file, 38000);
+            CHECK(file.State() == SettingsState::kValid && isOn() && ReadAll(path) == kDefaultSettings && LogCount("created, it collects for everybody") == 2, "really deleted: the defaults");
+            CHECK(last->players.size() == 1, "a hook may still read the rules of the deleted file");
+
+            // Moved away for one look and back unchanged, with the same time: the next save like this gets its second too.
+            WriteAll(path, File(Player(kKeyA, std::string(R"("enabled":false,)") + kConsent)));
+            poll(file, 39000);
+            CHECK(MoveFileW(path.c_str(), (path + L".away").c_str()) != FALSE, "moved away");
+            poll(file, 40000);
+            CHECK(MoveFileW((path + L".away").c_str(), path.c_str()) != FALSE, "moved back");
+            poll(file, 41000);
+            DeleteFileW(path.c_str());
+            poll(file, 42000);
+            CHECK(!Exists(path) && !isOn() && LogCount("created, it collects for everybody") == 2, "gone for one look again: the last rules stay");
+            poll(file, 43000);
+            CHECK(isOn() && LogCount("created, it collects for everybody") == 3, "really deleted again: the defaults");
+        }
+        {
+            // It cannot be created: a folder is in the way of the temporary file. The defaults count, and it is tried once.
+            DeleteFileW(path.c_str());
+            CreateDirectoryW((path + L".tmp").c_str(), nullptr);
+            SettingsFile file(path);
+            const int accepted = LogCount("accepted: ");
+            for (std::uint32_t now = 1000; now <= 20000; now += 1000)
+                poll(file, now);
+            CHECK(file.State() == SettingsState::kMissing && isOn() && !Exists(path) && LogCount("it cannot be created") == 1 && LogCount("accepted: ") == accepted + 1, "not writable: on for everybody");
+            RemoveDirectoryW((path + L".tmp").c_str());
+            WriteAll(path, File(""));
+            poll(file, 21000);
+            CHECK(file.State() == SettingsState::kValid && !isOn(), "a file that comes later counts");
+            CHECK(!WriteText(path, "x", false) && ReadAll(path) == File("") && !Exists(path + L".tmp"), "never over an existing file");
         }
         {
             // Damaged at the start: everybody is off. One wrong player in a good file: only he is.
             WriteAll(path, "not json");
             SettingsFile file(path);
             poll(file, 1000);
-            CHECK(file.State() == SettingsState::kDamaged && file.Rules() == nullptr && !isOn() && LogCount("not a value | everybody is off") == 1, "damaged at the start");
+            CHECK(file.State() == SettingsState::kDamaged && file.Rules() == nullptr && !isOn() && LogCount("not a value | everybody is off") == 1 && ReadAll(path) == "not json", "damaged at the start: off, and the file stays");
             infos.Set(4, kAccountB);
             WriteAll(path, File(Player(kKeyA, On(R"("radius_m":{"enemy_corpses":50})")) + "," + Player(kKeyB, On())));
             poll(file, 2000);
@@ -502,17 +628,19 @@ namespace
             WriteAll(shared, File(Player(kKeyA, On())));
             if (CreateSymbolicLinkW(path.c_str(), shared.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
             {
-                const int accepted = LogCount("1 of 1 players on");
+                const int accepted = LogCount("1 of 1 players with");
                 SettingsFile file(path);
                 for (std::uint32_t now = 1000; now <= 20000; now += 1000)
                     poll(file, now);
-                CHECK(isOn() && LogCount("1 of 1 players on") == accepted + 1, "a link is read once, not with every look (%d times)", LogCount("1 of 1 players on") - accepted);
+                CHECK(isOn() && LogCount("1 of 1 players with") == accepted + 1, "a link is read once, not with every look (%d times)", LogCount("1 of 1 players with") - accepted);
                 WriteAll(shared, File(Player(kKeyA, std::string(R"("enabled":false,)") + kConsent)));
                 poll(file, 21000);
                 CHECK(!isOn(), "a change of the file behind the link counts");
                 DeleteFileW(shared.c_str());
                 poll(file, 22000);
-                CHECK(file.State() == SettingsState::kMissing, "a link to nothing is no file");
+                poll(file, 23000);
+                CHECK(file.State() == SettingsState::kMissing && !Exists(shared) && isOn(), "a link to nothing is no file, and it stays");
+                DeleteFileW(path.c_str());
             }
             else
                 std::printf("symbolic links cannot be made here (error %lu): not checked\n", GetLastError());
@@ -646,6 +774,7 @@ int wmain(int argc, wchar_t** argv)
     g_folder = argv[1];
     TestJson();
     TestRules();
+    TestEveryone();
     TestGuides();
     if (argc > 2)
         TestExamples(argv[2]);

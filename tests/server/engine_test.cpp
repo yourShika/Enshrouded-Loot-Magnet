@@ -219,18 +219,19 @@ namespace
 
     // ---- the cases ----
 
-    // From the first start to the released player, with everything an administrator does by hand.
+    // From the first start, which needs nothing, to everything an administrator can do by hand.
     void CaseServer()
     {
         Start();
-        const int armed = TickUntil(ESL_STATUS_WAITING, "Ausgeschaltet", kStartMs);
-        CHECK(armed >= 0 && LogCount("found 7 of 7 sites and 13 of 13 helpers") == 1 && LogCount("armed | ") == 1 && LogCount("everybody is off") == 1, "found, armed, and off for everybody");
+        const int armed = TickUntil(ESL_STATUS_ACTIVE, "Sammelt für alle Spieler.", kStartMs);
+        CHECK(armed >= 0 && LogCount("found 7 of 7 sites and 13 of 13 helpers") == 1 && LogCount("armed | ") == 1 &&
+                LogCount("accepted: revision 0, everyone on, 0 of 0 players with own settings on") == 1, "found, armed, and on for everybody");
         CheckPatches(true);
-        CHECK(!Exists(SettingsPath()) && !Exists(g_folder + L"\\data\\seen_players.json"), "nothing is written before there is something to say");
+        CHECK(Exists(SettingsPath()) && !Exists(g_folder + L"\\data\\seen_players.json"), "the settings are there, and nothing about players before one was seen");
 
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        const int accepted = TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 5000);
-        CHECK(accepted >= 0 && accepted <= 2000 && LogCount("accepted: revision 3, 1 of 1 players on") == 1, "accepted after %d ms", accepted);
+        const int accepted = TickUntil(ESL_STATUS_ACTIVE, "Sammelt für 1 eingetragenen Spieler.", 5000);
+        CHECK(accepted >= 0 && accepted <= 2000 && LogCount("accepted: revision 3, everyone off, 1 of 1 players with own settings on") == 1, "accepted after %d ms", accepted);
         WriteAll(SettingsPath(), "{");
         const int refused = TickUntil(ESL_STATUS_LIMITED, "die letzte gültige", 5000);
         CHECK(refused >= 0 && refused <= 2000 && LogCount("NOT accepted") == 1, "refused after %d ms", refused);
@@ -241,6 +242,12 @@ namespace
         CHECK(TickUntil(ESL_STATUS_WAITING, "Ausgeschaltet", 5000) >= 0, "main switch");
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)", false));
         CHECK(TickUntil(ESL_STATUS_WAITING, "noch kein Spieler", 5000) >= 0, "nobody switched on");
+        WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false,"everyone":{"enabled":true,"categories":["enemy_corpses"]})"));
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Sammelt für alle Spieler, 1 hat eigene Einstellungen.", 5000) >= 0, "everybody, one with own settings");
+        WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false,"everyone":{"enabled":true})", false));
+        CHECK(TickUntil(ESL_STATUS_WAITING, "nichts zum Sammeln gewählt", 5000) >= 0, "on for everybody, but no categories");
+        WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false,"everyone":{"enabled":true})"));
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Sammelt für 1 eingetragenen Spieler.", 5000) >= 0, "categories only for one player");
         CheckPatches(true);
         CHECK(LogCount("armed | ") == 1, "the code was written once");
         g_mod.stop(g_mod.self);
@@ -254,7 +261,7 @@ namespace
         TickFor(1500);
         CheckPatches(false);
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 20000) >= 0, "and starts when it may");
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Sammelt für 1 eingetragenen Spieler.", 20000) >= 0, "and starts when it may");
         CheckPatches(true);
     }
 
@@ -268,7 +275,7 @@ namespace
         CheckPatches(false);
         CHECK(ReadAll(SettingsPath()) == "{\"schema\":1" && !Exists(SettingsPath() + L".bad"), "the file is left alone");
         WriteAll(SettingsPath(), Settings(R"("enabled":true,"observe_only":false)"));
-        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Eingeschaltete Spieler: 1.", 20000) >= 0, "repaired without a restart");
+        CHECK(TickUntil(ESL_STATUS_ACTIVE, "Sammelt für 1 eingetragenen Spieler.", 20000) >= 0, "repaired without a restart");
     }
 
     // Any file that is not this server: no write, and no second look at the game.

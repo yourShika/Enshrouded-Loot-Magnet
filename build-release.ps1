@@ -11,8 +11,8 @@
        tables, then every tests\*-tests.ps1. The end of the output lists every check that did not run.
     5. dist\:
          Enshrouded-Loot-Magnet-v<version>-shroudtopia.zip   mods/loot_mod/... for the game folder
-         Enshrouded-Loot-Magnet-v<version>-esl.zip           package for the Enshrouded Modloader
-         Enshrouded-Loot-Magnet-Server-v<version>-esl.zip    the same for a server (with loot_server.dll)
+         Enshrouded-Loot-Magnet-v<version>-esl.zip           package for ESL Loader
+         Enshrouded-Loot-Magnet-Server-v<version>-esl.zip    for a server: only the mod, below esl/mods/loot_mod_server/
        and a .sha256.txt for each. esl.mod.json is made from packaging\...\esl.mod.template.json, the
        version and the hashes of all files.
 
@@ -245,17 +245,19 @@ function Write-Zip([string]$name, $files) {
     $lines | ForEach-Object { Write-Host "     $_" }
 }
 
-# A package of the Enshrouded Modloader: the manifest in front, with the hash of every other file.
+# A package of ESL Loader: the manifest in front, with the hash of every other file.
 function Write-EslZip([string]$name, [string]$template, $package) {
     $hashes = @($package.GetEnumerator() | ForEach-Object { "    `"$($_.Key)`": `"$(Get-Sha256 $_.Value)`"" })
     $manifest = $utf8.GetString((Read-PackageFile $template)).Replace('"files": {}', "`"files`": {`n" + ($hashes -join ",`n") + "`n  }")
     $parsed = $manifest | ConvertFrom-Json
     $listed = @($parsed.files.PSObject.Properties.Name)
+    # The server package has all files where the server needs them: extracted into its folder, the mod is installed.
+    $folder = if ($parsed.sides -contains "server") { "esl/mods/$($parsed.id)/" } else { "" }
     if ($parsed.version -ne $version -or $listed.Count -ne $package.Count -or $parsed.entry.file -notin $listed -or $parsed.settings -notin $listed) {
         throw "$template does not fit its package"
     }
-    $files = [ordered]@{ "esl.mod.json" = $utf8.GetBytes($manifest) }
-    foreach ($file in $package.GetEnumerator()) { $files[$file.Key] = $file.Value }
+    $files = [ordered]@{ "${folder}esl.mod.json" = $utf8.GetBytes($manifest) }
+    foreach ($file in $package.GetEnumerator()) { $files["$folder$($file.Key)"] = $file.Value }
     Write-Zip $name $files
 }
 
@@ -264,7 +266,7 @@ if (-not $NoZip) {
     Add-Type -AssemblyName System.IO.Compression
     New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
     $licence = Read-PackageFile "LICENSE"
-    $notices = Read-PackageFile "docs\LICENSE-THIRD-PARTY.md"
+    $notices = Read-PackageFile "THIRD-PARTY-NOTICES.md"
     $runtime = [ordered]@{ "loot_mod.dll" = Read-PackageFile $dlls["loot_mod"] }
     if ($dlls["loot_layer"]) {
         $runtime["loot_layer.dll"] = Read-PackageFile $dlls["loot_layer"]
